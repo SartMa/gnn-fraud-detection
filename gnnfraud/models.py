@@ -1,4 +1,4 @@
-"""MLP baseline and three PyG GNNs with one shared shape.
+"""MLP baseline and three PyG GNNs with one shared shape (CARE-GNN is in care.py).
 
     input -> [conv -> ReLU -> dropout] x layers -> Linear head (2 classes)
 
@@ -12,7 +12,8 @@ import torch.nn.functional as F
 from torch import nn
 from torch_geometric.nn import GATv2Conv, GCNConv, SAGEConv
 
-MODELS = ("mlp", "gcn", "sage", "gatv2")
+NET_MODELS = ("mlp", "gcn", "sage", "gatv2")
+MODELS = NET_MODELS + ("care",)
 
 
 class Net(nn.Module):
@@ -20,8 +21,8 @@ class Net(nn.Module):
                  dropout: float = 0.5, heads: int = 4, out_dim: int = 2,
                  cached: bool = False):
         super().__init__()
-        if kind not in MODELS:
-            raise ValueError(f"unknown model {kind!r}; choose from {MODELS}")
+        if kind not in NET_MODELS:
+            raise ValueError(f"unknown model {kind!r}; choose from {NET_MODELS}")
         self.kind, self.dropout = kind, dropout
         self.convs = nn.ModuleList()
         d = in_dim

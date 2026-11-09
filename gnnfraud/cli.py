@@ -6,6 +6,10 @@
   python -m gnnfraud.cli final -d all -m gcn sage gatv2 mlp --seeds 5
   python -m gnnfraud.cli summary
 
+  # ablation: best tuned CARE-GNN config, every neighbour kept, no RL
+  python -m gnnfraud.cli final -d all -m care --set rl=false p_init=1.0 --tag fixed-all \
+      --file care_ablation.jsonl
+
 ``tune`` and ``final`` append one JSON line per run and skip runs already on disk, so an
 interrupted Kaggle session can simply be restarted (copy the results folder back first).
 """
@@ -36,12 +40,30 @@ SPACE = {
     "heads": [2, 4],  # GATv2 only
 }
 TUNED = ("hidden", "layers", "dropout", "lr", "weight_decay", "heads")
+CARE_KEYS = ("lambda_sim", "rl", "rl_step", "p_init", "undersample", "relations")
+DEFAULT_MODELS = ["gcn", "sage", "gatv2", "mlp", "care"]
 
 
 def _key(cfg: dict) -> str:
     keep = {k: cfg[k] for k in ("dataset", "model", "seed", *TUNED, "epochs", "patience",
                                 "class_weight", "batch_size", "fanout")}
+    if cfg["model"] == "care":  # only for CARE, so keys of earlier runs stay the same
+        keep.update({k: cfg[k] for k in CARE_KEYS})
     return hashlib.md5(json.dumps(keep, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _overrides(pairs) -> dict:
+    """``["rl=false", "p_init=1.0"]`` -> typed values for Config fields."""
+    types = {f.name: str(f.type) for f in fields(Config)}
+    out = {}
+    for kv in pairs or []:
+        k, _, v = kv.partition("=")
+        if k not in types:
+            raise SystemExit(f"--set: unknown config field {k!r}")
+        t = types[k]
+        out[k] = (v.lower() in ("1", "true", "yes") if t == "bool" else
+                  int(v) if t == "int" else float(v) if t == "float" else v)
+    return out
 
 
 def _read(path):
@@ -71,9 +93,12 @@ def _run(data, cfg: Config, verbose=False) -> dict:
 
 def _short(r):
     t = r["test"]
-    return (f"val AUPRC {r['val']['auprc']:.4f} | test AUPRC {t['auprc']:.4f} "
-            f"F1-fraud {t['f1_fraud']:.4f} AUROC {t['auroc']:.4f} | "
-            f"{r['train_s_per_epoch']:.3f}s/ep x {r['epochs_run']}")
+    s = (f"val AUPRC {r['val']['auprc']:.4f} | test AUPRC {t['auprc']:.4f} "
+         f"F1-fraud {t['f1_fraud']:.4f} AUROC {t['auroc']:.4f} | "
+         f"{r['train_s_per_epoch']:.3f}s/ep x {r['epochs_run']}")
+    if "care" in r:
+        s += f" | p {r['care']['thresholds']}"
+    return s
 
 
 def cmd_info(a):
@@ -88,8 +113,12 @@ def cmd_train(a):
     print(describe(data))
     print(cfg.resolved())
     r = _run(data, cfg, verbose=True)
-    print(json.dumps({k: r[k] for k in ("val", "test", "test_at_0.5", "best_epoch",
-                                         "train_s_per_epoch", "params", "peak_gpu_mb")}, indent=1))
+    keys = ("val", "test", "test_at_0.5", "best_epoch", "train_s_per_epoch", "params", "peak_gpu_mb")
+    print(json.dumps({k: r[k] for k in keys}, indent=1))
+    if "care" in r:
+        c = r["care"]
+        print(f"CARE relations {c['relations']} | thresholds at best epoch {c['thresholds']} "
+              f"| RL stopped at epoch {c['rl_stop_epoch']}")
     if a.save:
         _append(osp.join(a.out, "single.jsonl"), r)
 
@@ -146,8 +175,9 @@ def _best(path, ds, m):
 
 
 def cmd_final(a):
-    tpath, fpath = osp.join(a.out, "tune.jsonl"), osp.join(a.out, "final.jsonl")
+    tpath, fpath = osp.join(a.out, "tune.jsonl"), osp.join(a.out, a.file)
     ds_list, m_list = _expand(a.datasets, a.models)
+    over = _overrides(a.set)
     for ds in ds_list:
         data = load_dataset(ds, a.root)
         for m in m_list:
@@ -157,7 +187,7 @@ def cmd_final(a):
                 continue
             done = {r["key"] for r in _read(fpath)}
             for seed in range(a.seeds):
-                cfg = Config(**{**b["config"], "seed": seed, "device": "auto"})
+                cfg = Config(**{**b["config"], **over, "seed": seed, "device": "auto"})
                 if _key(asdict(cfg.resolved())) in done:
                     continue
                 try:
@@ -166,6 +196,8 @@ def cmd_final(a):
                     print(f"[{ds}/{m} seed {seed}] FAILED: {e!r}", flush=True)
                     traceback.print_exc()
                     continue
+                if a.tag:
+                    r["tag"] = a.tag
                 _append(fpath, r)
                 print(f"[{ds}/{m} seed {seed}] {_short(r)}", flush=True)
 
@@ -206,6 +238,88 @@ def cmd_refit(a):
               f"(@0.5: {r['test_at_0.5']['f1_fraud']:.4f})", flush=True)
 
 
+def cmd_care_filter(a):
+    """Retrain one final CARE-GNN run per dataset and measure what its filter keeps.
+
+    For test nodes: share of same-label neighbours over all neighbours vs over the kept
+    ones, per layer and relation (see care.label_agreement). Saves results/care_filter.json.
+    """
+    import torch
+
+    from .care import label_agreement
+
+    finals = [r for r in _read(osp.join(a.out, "final.jsonl"))
+              if r["config"]["model"] == "care" and r["config"]["seed"] == a.seed and not r.get("tag")]
+    out = {}
+    for ds in _expand(a.datasets, ["care"])[0]:
+        r0 = next((r for r in finals if r["config"]["dataset"] == ds), None)
+        if r0 is None:
+            print(f"no final CARE run for {ds} (seed {a.seed}); skipping")
+            continue
+        data = load_dataset(ds, a.root)
+        run = Runner(data, Config(**{**r0["config"], "device": "auto"}))
+        res = run.fit(verbose=False)
+        y, mask = data.y.to(run.dev), data.test_mask.to(run.dev)
+        stats = label_agreement(run.model, run.x, run.graph, y, mask)
+        print(f"{ds}: retrained seed {a.seed}, test AUPRC {res['test']['auprc']:.4f} "
+              f"(final run: {r0['test']['auprc']:.4f}), thresholds {run.model.thresholds()}")
+        print(f"  {'layer':5s} {'relation':8s} {'p':>5s}   same-label share of neighbours, all -> kept")
+        for l, row in enumerate(stats):
+            for name, s, p in zip(run.rel_names, row, run.model.thresholds()[l]):
+                fmt = lambda v: "  n/a" if v is None else f"{v:.3f}"
+                print(f"  {l + 1:5d} {name:8s} {p:5.2f}   fraud nodes {fmt(s['all_1'])} -> {fmt(s['kept_1'])}"
+                      f"   genuine nodes {fmt(s['all_0'])} -> {fmt(s['kept_0'])}")
+        out[ds] = {"config": r0["config"], "test_auprc": res["test"]["auprc"],
+                   "relations": run.rel_names, "thresholds": run.model.thresholds(), "layers": stats}
+        del run
+        torch.cuda.empty_cache()
+    path = osp.join(a.out, "care_filter.json")
+    with open(path, "w") as f:
+        json.dump(out, f, indent=1)
+    print("saved", path)
+
+
+def cmd_care_paper(a):
+    """Reproduction check: CARE-GNN with the paper's settings on YelpChi/Amazon.
+
+    The paper's configuration (1 layer, 64 dims, lr 0.01, weight decay 1e-3, lambda_1 2) is
+    run twice: on the reference code's row-normalised raw features, and on our standardised
+    ones. Same splits, early stopping and metrics as everything else. ``--epochs 31`` caps
+    training at the reference code's 31 epochs (the best epoch is still picked on validation).
+    Writes results/care_paper.jsonl, with tags paper-rownorm and paper-standard (+ "-31ep").
+    """
+    import copy
+
+    import scipy.io as sio
+    import torch
+
+    from .data import _download_fraud
+
+    path = osp.join(a.out, "care_paper.jsonl")
+    done = {(r["key"], r.get("tag")) for r in _read(path)}
+    for ds in a.datasets:
+        data = load_dataset(ds, a.root)
+        raw = torch.tensor(sio.loadmat(_download_fraud(ds, a.root))["features"].toarray(),
+                           dtype=torch.float)
+        variants = {"paper-rownorm": raw / (raw.sum(1, keepdim=True) + 0.01),  # utils.normalize
+                    "paper-standard": data.x}
+        for tag, x in variants.items():
+            d = copy.copy(data)
+            d.x = x
+            if a.epochs != 500:
+                tag += f"-{a.epochs}ep"
+            for seed in range(a.seeds):
+                cfg = Config(dataset=ds, model="care", hidden=64, layers=1, dropout=0.0, lr=0.01,
+                             weight_decay=1e-3, seed=seed, epochs=a.epochs,
+                             patience=min(50, a.epochs))
+                if (_key(asdict(cfg.resolved())), tag) in done:
+                    continue
+                r = _run(d, cfg)
+                r["tag"] = tag
+                _append(path, r)
+                print(f"[{ds}/{tag} seed {seed}] {_short(r)}", flush=True)
+
+
 def cmd_summary(a):
     rs = _read(osp.join(a.out, a.file))
     src = a.file
@@ -219,16 +333,18 @@ def cmd_summary(a):
         rs = list(best.values())
     groups = {}
     for r in rs:
-        groups.setdefault((r["config"]["dataset"], r["config"]["model"]), []).append(r)
+        m = r["config"]["model"] + (f"/{r['tag']}" if r.get("tag") else "")
+        groups.setdefault((r["config"]["dataset"], m), []).append(r)
+    w = max([6] + [len(m) for _, m in groups])
     print(f"source: {src}")
-    print(f"{'dataset':9s} {'model':6s} {'n':>2s}  {'test AUPRC':>15s}  {'test F1-fraud':>15s}  "
+    print(f"{'dataset':9s} {'model':{w}s} {'n':>2s}  {'test AUPRC':>15s}  {'test F1-fraud':>15s}  "
           f"{'test AUROC':>15s}  {'s/epoch':>7s}  {'params':>7s}")
     for (ds, m), g in sorted(groups.items()):
         def ms(key):
             v = np.array([r["test"][key] for r in g])
             return f"{v.mean():.4f} ± {v.std():.4f}"
         sp = np.mean([r["train_s_per_epoch"] for r in g])
-        print(f"{ds:9s} {m:6s} {len(g):2d}  {ms('auprc'):>15s}  {ms('f1_fraud'):>15s}  "
+        print(f"{ds:9s} {m:{w}s} {len(g):2d}  {ms('auprc'):>15s}  {ms('f1_fraud'):>15s}  "
               f"{ms('auroc'):>15s}  {sp:7.3f}  {g[0]['params']:7,d}")
 
 
@@ -261,7 +377,7 @@ def main():
     for name, fn in (("tune", cmd_tune), ("final", cmd_final)):
         s = sub.add_parser(name)
         s.add_argument("-d", "--datasets", nargs="+", default=["all"])
-        s.add_argument("-m", "--models", nargs="+", default=["gcn", "sage", "gatv2", "mlp"])
+        s.add_argument("-m", "--models", nargs="+", default=DEFAULT_MODELS)
         if name == "tune":
             s.add_argument("--trials", type=int, default=20)
             s.add_argument("--epochs", type=int, default=500)
@@ -269,12 +385,29 @@ def main():
             s.add_argument("--hours", type=float, default=1e9, help="stop starting new runs after this")
         else:
             s.add_argument("--seeds", type=int, default=5)
+            s.add_argument("--set", nargs="+", metavar="KEY=VALUE",
+                           help="override fields of the tuned config (ablations)")
+            s.add_argument("--tag", default="", help="label stored with each run, shown by summary")
+            s.add_argument("--file", default="final.jsonl", help="output file in --out")
         s.set_defaults(fn=fn)
 
     s = sub.add_parser("refit", help="Elliptic: retrain final configs on all of steps 1-34")
-    s.add_argument("-m", "--models", nargs="+", default=["gcn", "sage", "gatv2", "mlp"])
+    s.add_argument("-m", "--models", nargs="+", default=DEFAULT_MODELS)
     s.add_argument("--src", default=None, help="folder with final.jsonl (default: --out)")
     s.set_defaults(fn=cmd_refit)
+
+    s = sub.add_parser("care-filter", help="CARE-GNN: does the filter keep same-label neighbours?")
+    s.add_argument("-d", "--datasets", nargs="+", default=["all"])
+    s.add_argument("--seed", type=int, default=0, help="which final run to retrain")
+    s.set_defaults(fn=cmd_care_filter)
+
+    s = sub.add_parser("care-paper", help="CARE-GNN with the paper's settings, row-normalised vs "
+                                          "standardised features (YelpChi/Amazon)")
+    s.add_argument("-d", "--datasets", nargs="+", default=["yelpchi", "amazon"],
+                   choices=["yelpchi", "amazon"])
+    s.add_argument("--seeds", type=int, default=5)
+    s.add_argument("--epochs", type=int, default=500, help="31 = the reference code's training length")
+    s.set_defaults(fn=cmd_care_paper)
 
     s = sub.add_parser("summary")
     s.add_argument("--file", default="final.jsonl")

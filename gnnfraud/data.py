@@ -7,6 +7,11 @@ Every dataset comes back as one PyG ``Data`` object with the same fields:
     y           long  [N]      1 = fraud/illicit, 0 = genuine/licit, -1 = unlabelled
     train_mask, val_mask, test_mask   bool [N]   (labelled nodes only)
     time        long  [N]      Elliptic only: time step 1..49
+    relations   dict[str, long [2, E_r]]   the separate edge types, for CARE-GNN
+                YelpChi: rur (same user), rtr (same product+month), rsr (same product+star)
+                Amazon:  upu (same product), usu (same star in a week), uvu (similar text)
+                Elliptic: in / out (money received / sent; directed, so the two differ)
+                Same convention as edge_index: row 0 = neighbour (source), row 1 = target.
 
 Splits
     Elliptic : temporal. train = steps 1-29, val = 30-34, test = 35-49
@@ -14,8 +19,8 @@ Splits
     YelpChi, Amazon : stratified random 40 / 20 / 40 over labelled nodes, fixed seed.
                Amazon's first 3,305 nodes are unlabelled (as in the CARE-GNN code).
 
-The fraud .mat files also contain the separate relations (net_rur, net_upu, ...),
-which are kept on disk for CARE-GNN; here the merged 'homo' graph is used.
+edge_index is the merged graph that every model except CARE-GNN uses: the .mat file's
+'homo' matrix for YelpChi/Amazon, and the money-flow graph made undirected for Elliptic.
 """
 from __future__ import annotations
 
@@ -34,6 +39,13 @@ _FRAUD = {
     "yelpchi": ("FraudYelp", "YelpChi.mat"),
     "amazon": ("FraudAmazon", "Amazon.mat"),
 }
+_RELATIONS = {
+    "yelpchi": ("rur", "rtr", "rsr"),
+    "amazon": ("upu", "usu", "uvu"),
+}
+# data.dgl.ai is a CDN in front of this S3 bucket; some networks fail the TLS handshake
+# with the CDN but reach the bucket fine.
+_FRAUD_MIRRORS = ("https://data.dgl.ai/dataset", "https://dgl-data.s3.amazonaws.com/dataset")
 SPLIT_SEED = 42  # data split is fixed; model seeds vary separately
 
 
@@ -44,9 +56,16 @@ def _download_fraud(name: str, root: str) -> str:
     if not osp.exists(mat):
         os.makedirs(raw, exist_ok=True)
         zpath = osp.join(raw, zip_name + ".zip")
-        url = f"https://data.dgl.ai/dataset/{zip_name}.zip"
-        print(f"Downloading {url}")
-        urllib.request.urlretrieve(url, zpath)
+        for i, base in enumerate(_FRAUD_MIRRORS):
+            url = f"{base}/{zip_name}.zip"
+            print(f"Downloading {url}")
+            try:
+                urllib.request.urlretrieve(url, zpath)
+                break
+            except OSError as e:
+                if i == len(_FRAUD_MIRRORS) - 1:
+                    raise
+                print(f"  failed ({e}); trying the next mirror")
         with zipfile.ZipFile(zpath) as z:
             z.extractall(raw)
         os.remove(zpath)
@@ -114,6 +133,32 @@ def _load_elliptic(root: str) -> Data:
                 test_mask=lab & (time >= 35))
 
 
+def _clean(ei: torch.Tensor, n: int, undirected: bool = True) -> torch.Tensor:
+    ei, _ = remove_self_loops(ei)
+    if undirected:
+        ei = to_undirected(ei, num_nodes=n)
+    return coalesce(ei, num_nodes=n)
+
+
+def _relations(name: str, root: str, n: int) -> dict:
+    """The separate edge types (see module docstring), each cleaned like edge_index."""
+    if name == "elliptic":
+        from torch_geometric.datasets import EllipticBitcoinDataset
+
+        flow = EllipticBitcoinDataset(osp.join(root, "elliptic"))[0].edge_index  # sender -> receiver
+        # "in": a node's neighbours are its senders; "out": its receivers.
+        return {"in": _clean(flow, n, undirected=False),
+                "out": _clean(flow.flip(0), n, undirected=False)}
+    import scipy.io as sio
+
+    m = sio.loadmat(_download_fraud(name, root))
+    rels = {}
+    for r in _RELATIONS[name]:
+        coo = m[f"net_{r}"].tocoo()
+        rels[r] = _clean(torch.tensor(np.vstack([coo.row, coo.col]), dtype=torch.long), n)
+    return rels
+
+
 def load_dataset(name: str, root: str = "data") -> Data:
     """Load (and cache) one dataset in the common format described above."""
     name = name.lower()
@@ -121,12 +166,15 @@ def load_dataset(name: str, root: str = "data") -> Data:
         raise ValueError(f"unknown dataset {name!r}; choose from {DATASETS}")
     cache = osp.join(root, "processed", f"{name}.pt")
     if osp.exists(cache):
-        return torch.load(cache, weights_only=False)
+        data = torch.load(cache, weights_only=False)
+        if "relations" not in data:  # cache written before CARE-GNN was added
+            data.relations = _relations(name, root, data.num_nodes)
+            torch.save(data, cache)
+        return data
 
     data = _load_elliptic(root) if name == "elliptic" else _load_fraud(name, root)
-
-    ei, _ = remove_self_loops(data.edge_index)
-    data.edge_index = coalesce(to_undirected(ei, num_nodes=data.num_nodes), num_nodes=data.num_nodes)
+    data.edge_index = _clean(data.edge_index, data.num_nodes)
+    data.relations = _relations(name, root, data.num_nodes)
 
     # Standardise with training statistics only (no test leakage).
     tr = data.x[data.train_mask]
@@ -148,4 +196,7 @@ def describe(data: Data) -> str:
         yy = data.y[m]
         parts.append(f"  {s:5s}: {int(m.sum()):6,} labelled, {int(yy.sum()):5,} fraud "
                      f"({100 * yy.float().mean():.1f}%)")
+    rels = getattr(data, "relations", None) or {}
+    if rels:
+        parts.append("  relations: " + ", ".join(f"{r} {ei.size(1):,}" for r, ei in rels.items()))
     return "\n".join(parts)

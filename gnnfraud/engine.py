@@ -7,6 +7,9 @@ Two modes:
     Default for GATv2 on YelpChi/Amazon, whose hundreds of neighbours per node would
     otherwise need one attention vector per edge for the whole graph.
 
+CARE-GNN (``model="care"``, see care.py) is always full-batch. Each epoch it trains on a
+class-balanced sample of training nodes, then lets the RL module move its thresholds.
+
 Model selection: early stopping on validation AUPRC (threshold-free). The decision
 threshold is then picked on validation to maximise fraud-class F1 and applied to test.
 """
@@ -26,6 +29,7 @@ from torch_geometric.data import Data
 from torch_geometric.loader import NeighborLoader
 from torch_geometric.utils import to_torch_csr_tensor
 
+from .care import CAREGNN, Relation, ThresholdRL
 from .models import Net, count_params
 
 
@@ -51,9 +55,26 @@ class Config:
     # early stopping) and classify test with `threshold` (fixed beforehand, not tuned on test).
     refit: bool = False
     threshold: float = 0.5
+    # CARE-GNN only (paper defaults). relations: "multi" = the separate edge types,
+    # "homo" = the merged graph as one relation, "auto" = multi for YelpChi/Amazon and
+    # homo for Elliptic (the same undirected graph the other models get).
+    lambda_sim: float = 2.0       # lambda_1, weight of the similarity (Simi) loss
+    rl: bool = True               # False = thresholds stay at p_init
+    rl_step: float = 0.02         # tau
+    p_init: float = 0.5
+    undersample: bool = True      # balanced sample each epoch instead of class weights
+    relations: str = "auto"
 
     def resolved(self) -> "Config":
         c = copy.copy(self)
+        if c.model == "care":
+            if c.batch_size > 0:
+                raise ValueError("CARE-GNN is full-batch only (batch_size 0 or -1)")
+            c.batch_size = 0
+            if c.relations == "auto":
+                c.relations = "homo" if c.dataset == "elliptic" else "multi"
+            if c.undersample:  # the sample is balanced, so no class weights
+                c.class_weight = False
         if c.batch_size == -1:
             big = c.dataset in ("yelpchi", "amazon")
             c.batch_size = 1024 if (c.model == "gatv2" and big) else 0
@@ -95,22 +116,26 @@ class Runner:
         self.cfg = cfg = cfg.resolved()
         self.dev = torch.device(cfg.device)
         self.full = cfg.batch_size == 0
+        self.care = cfg.model == "care"
         set_seed(cfg.seed)
 
-        self.model = Net(cfg.model, data.num_features, cfg.hidden, cfg.layers, cfg.dropout,
-                         cfg.heads, cached=self.full).to(self.dev)
         self.data = data
         self.y = data.y.clone()
 
-        if self.full:
-            self.x = data.x.to(self.dev)
-            if cfg.model in ("gcn", "sage"):
-                self.graph = to_torch_csr_tensor(data.edge_index, size=(data.num_nodes,) * 2)
-            else:
-                self.graph = data.edge_index
-            self.graph = self.graph.to(self.dev)
+        if self.care:  # model, features and relation graphs
+            self._init_care()
         else:
-            self.train_loader = self._loader(data.train_mask, shuffle=True)
+            self.model = Net(cfg.model, data.num_features, cfg.hidden, cfg.layers, cfg.dropout,
+                             cfg.heads, cached=self.full).to(self.dev)
+            if self.full:
+                self.x = data.x.to(self.dev)
+                if cfg.model in ("gcn", "sage"):
+                    self.graph = to_torch_csr_tensor(data.edge_index, size=(data.num_nodes,) * 2)
+                else:
+                    self.graph = data.edge_index
+                self.graph = self.graph.to(self.dev)
+            else:
+                self.train_loader = self._loader(data.train_mask, shuffle=True)
 
         tr_y = self.y[data.train_mask]
         if cfg.class_weight:
@@ -122,6 +147,66 @@ class Runner:
         self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.lr,
                                     weight_decay=cfg.weight_decay)
 
+    # ---------------- CARE-GNN ----------------
+    def _init_care(self):
+        cfg, d = self.cfg, self.data
+        if cfg.relations == "multi":
+            rels = d.relations
+        elif cfg.relations == "homo":
+            rels = {"homo": d.edge_index}
+        else:
+            raise ValueError(f"relations must be multi, homo or auto, not {cfg.relations!r}")
+        self.rel_names = list(rels)
+        self.model = CAREGNN(d.num_features, cfg.hidden, cfg.layers, cfg.dropout,
+                             num_rel=len(rels), p_init=cfg.p_init).to(self.dev)
+        self.x = d.x.to(self.dev)
+        self.graph = [Relation(ei, d.num_nodes, self.dev) for ei in rels.values()]
+        self.y_dev = self.y.clamp(min=0).to(self.dev)  # -1 (unlabelled) is never indexed
+        train = d.train_mask & (d.y >= 0)
+        self.pos_idx = (train & (d.y == 1)).nonzero().view(-1)
+        self.neg_idx = (train & (d.y == 0)).nonzero().view(-1)
+        self.gen = torch.Generator().manual_seed(cfg.seed)  # negative under-sampling
+        self.rl = None
+        if cfg.rl:
+            self.model.rl_mask = (train & (d.y == 1)).to(self.dev)
+            self.rl = ThresholdRL(self.model, tau=cfg.rl_step)
+        self.p_history = []
+
+    def _care_sample(self) -> torch.Tensor:
+        """All fraud training nodes plus as many random genuine ones (fresh every epoch)."""
+        if not self.cfg.undersample:
+            return torch.cat([self.pos_idx, self.neg_idx]).to(self.dev)
+        n = min(len(self.pos_idx), len(self.neg_idx))
+        neg = self.neg_idx[torch.randperm(len(self.neg_idx), generator=self.gen)[:n]]
+        return torch.cat([self.pos_idx, neg]).to(self.dev)
+
+    def _care_epoch(self) -> float:
+        m, cfg = self.model, self.cfg
+        m.train()
+        idx = self._care_sample()
+        self.opt.zero_grad()
+        out = m(self.x, self.graph)
+        y = self.y_dev[idx]
+        loss = F.cross_entropy(out[idx], y, weight=self.class_w)
+        pos_w = self.class_w[1] / self.class_w[0]  # 1 when the sample is balanced
+        for s in m.sim_logits:  # Simi loss, Eq. 4 / 11
+            loss = loss + cfg.lambda_sim * F.binary_cross_entropy_with_logits(
+                s[idx], y.float(), pos_weight=pos_w)
+        loss.backward()
+        self.opt.step()
+        if self.rl is not None:
+            self.rl.step()
+        self.p_history.append(m.thresholds())
+        return loss.item()
+
+    def _care_report(self) -> dict:
+        return {
+            "relations": self.rel_names,
+            "thresholds": self.model.thresholds(),  # at the restored (best) epoch
+            "rl_stop_epoch": self.rl.stop_epochs() if self.rl else None,
+            "threshold_history": self.p_history,
+        }
+
     # ---------------- helpers ----------------
     def _loader(self, mask, shuffle):
         d = Data(x=self.data.x, edge_index=self.data.edge_index, y=self.data.y,
@@ -131,6 +216,8 @@ class Runner:
                               num_workers=self.cfg.num_workers)
 
     def _train_epoch(self) -> float:
+        if self.care:
+            return self._care_epoch()
         m = self.model
         m.train()
         if self.full:
@@ -242,7 +329,10 @@ class Runner:
             "params": count_params(self.model),
             "peak_gpu_mb": (torch.cuda.max_memory_allocated() / 2**20
                             if self.dev.type == "cuda" else None),
+            "gpu": torch.cuda.get_device_name(self.dev) if self.dev.type == "cuda" else None,
         }
+        if self.care:
+            res["care"] = self._care_report()
         if getattr(d, "time", None) is not None:  # Elliptic: F1 per test time step (dark-market shutdown at 43)
             steps = d.time[d.test_mask].numpy()
             pred = (p_test >= thr).astype(int)
