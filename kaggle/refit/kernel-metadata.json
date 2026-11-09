@@ -1,0 +1,17 @@
+{
+ "id": "sartma/gnn-fraud-elliptic-refit",
+ "title": "gnn-fraud-elliptic-refit",
+ "code_file": "elliptic_refit.ipynb",
+ "language": "python",
+ "kernel_type": "notebook",
+ "is_private": true,
+ "enable_gpu": true,
+ "enable_internet": true,
+ "dataset_sources": [
+  "sartma/gnnfraud-code"
+ ],
+ "kernel_sources": [
+  "sartma/gnn-fraud-tuning"
+ ],
+ "competition_sources": []
+}

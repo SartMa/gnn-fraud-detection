@@ -1,0 +1,17 @@
+# environments and caches
+.venv/
+__pycache__/
+*.pyc
+
+# downloaded / processed datasets (re-downloaded automatically, ~1.6 GB)
+data/
+
+# raw Kaggle downloads and local logs (results are copied into results/)
+kaggle_output/
+logs/
+
+# copy of gnnfraud/*.py made by kaggle/push_code.sh
+kaggle/code_dataset/*.py
+
+# office lock files
+.~lock.*

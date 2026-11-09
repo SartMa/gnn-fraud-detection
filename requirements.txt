@@ -1,0 +1,10 @@
+# CPU laptop setup (Python 3.12):
+#   uv venv .venv --python 3.12
+#   uv pip install --python .venv/bin/python torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+#   uv pip install --python .venv/bin/python -r requirements.txt
+#   uv pip install --python .venv/bin/python pyg_lib -f https://data.pyg.org/whl/torch-2.6.0+cpu.html
+# On Kaggle, use kaggle/gnn_fraud_kaggle.ipynb, which installs versions matching Kaggle's torch.
+torch_geometric>=2.6
+scipy
+scikit-learn
+pandas
