@@ -401,7 +401,9 @@ kaggle/              gnn_fraud_kaggle.ipynb (tune+final) · refit/ (Elliptic ref
 results/             tune.jsonl · final.jsonl · refit.jsonl  (one JSON line per run:
                      config, val/test metrics, per-epoch time, parameters, Elliptic F1 per time step;
                      CARE-GNN runs add learned thresholds per epoch and the GPU name)
-                     care_ablation.jsonl · care_paper.jsonl · care_filter.json  (CARE-GNN checks)
+                     care_ablation.jsonl · care_paper.jsonl · care_filter.json  (CARE-GNN checks;
+                     their s/epoch is ~4x too high because 3 runs shared the GPU, so take
+                     efficiency numbers from final.jsonl / refit.jsonl only)
 requirements.txt
 ```
 
