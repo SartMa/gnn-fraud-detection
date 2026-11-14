@@ -16,7 +16,7 @@ The course brief is `GNN Project Information.pdf` and our Milestone 1 deck is
 |---|---|
 | 1. Proposal: datasets, task, why features + edges (22 Sep) | ✅ Presented |
 | 2. Three GNNs on three datasets, tuned and benchmarked | ✅ GCN, GraphSAGE, CARE-GNN (+ GATv2 and an MLP baseline) |
-| 3. Two of six analyses on the largest dataset (Elliptic) | ⬜ Not started |
+| 3. Two of six analyses on the largest dataset (Elliptic) | ✅ Robustness + error analysis by graph structure, all five models ([Milestone 3](#milestone-3-analyses-on-elliptic)) |
 | Presentation for Milestones 2 + 3 (late Nov 2026) | ⬜ Not started |
 
 ### Done
@@ -28,12 +28,13 @@ The course brief is `GNN Project Information.pdf` and our Milestone 1 deck is
 - **Comparison with published results:** Weber et al. 2019, BWGNN (ICML 2022) and GADBench (NeurIPS 2023). See [Results](#results).
 - **CARE-GNN** (Dou et al., CIKM 2020), written from the paper because it isn't in PyG (`gnnfraud/care.py`). It went through the same tuning, 5 seeds and Elliptic refit as the other models, plus ablations, a reproduction check against the paper and a check of what its neighbour filter keeps. See [CARE-GNN](#care-gnn). These runs used a local RTX 4070 Laptop GPU, not Kaggle.
 
+- **Milestone 3 analyses on Elliptic (Kaggle T4):** robustness to edge removal, camouflage edges, feature noise and feature camouflage, and errors by node degree and neighbour labels, for all five models × 5 seeds (`results/analysis/`). See [Milestone 3](#milestone-3-analyses-on-elliptic).
+
 ### Left to do
-1. **Two analyses on Elliptic, across all three models** (GCN, GraphSAGE, CARE-GNN). Proposed: **robustness** (drop 10–50% of edges, add Gaussian noise to features) and **error analysis by graph structure** (accuracy by node degree, and by whether a node's neighbours share its class). `care.label_agreement` already measures neighbour label agreement for CARE.
-2. **Optional checks:**
+1. **Optional checks:**
    - Run GraphSAGE on YelpChi once without feature scaling. Our YelpChi numbers are much higher than GADBench's. For CARE-GNN, scaling explains most of the gap ([reproduction check](#reproduction-check-against-the-paper)).
    - Find out why GCN on Elliptic (0.47 F1) is so far below Weber's GCN (0.63).
-3. **Slides** for the late-November presentation.
+2. **Slides** for the late-November presentation. Figures: `results/analysis/robustness.png`, `results/analysis/topology.png`.
 
 ---
 
@@ -272,6 +273,122 @@ whether the implementation is at fault, `care-paper` runs the paper's configurat
 - The same scaling effect probably explains why our GraphSAGE numbers are far above the
   published ones (see [Left to do](#left-to-do)).
 
+## Milestone 3: analyses on Elliptic
+
+Elliptic is the largest dataset, so both analyses run on it. Each uses all five models
+(the three chosen GNNs plus GATv2 and the MLP control) with 5 seeds. Every run in
+`results/refit.jsonl` is retrained with the same config, seed, epoch count and threshold:
+train on steps 1–34, test on steps 35–49. The retrained models match the refit numbers
+(mean clean AUPRC: GCN 0.526 vs 0.523, GraphSAGE 0.692 vs 0.692, CARE-GNN 0.536 vs 0.539;
+the MLP's match exactly). The rest of the gap is GPU non-determinism. Code: `gnnfraud/analysis.py`.
+Notebook: `kaggle/analysis/` (about 25 min on a T4). Outputs: `results/analysis/`.
+
+### Analysis 1: robustness
+
+The trained models are **not** retrained. Only what they see at test time changes, which
+mimics a fraudster adapting after the model is deployed. Random perturbations are drawn
+3 times. The threshold stays the one chosen before.
+
+| Perturbation | What it simulates |
+|---|---|
+| Edges removed (10–100%) | missing data; at 100% every GNN sees no graph at all |
+| Camouflage edges (k = 1–20) | each test fraudster links to k random licit transactions of the same time step, the camouflage in our title |
+| Feature noise (std 0.1–1.0) | noisy or unreliable features, on all nodes |
+| Feature camouflage (a = 0.25–1) | test fraudsters' features moved a of the way to the average licit transaction; at a = 1 every fraudster looks like the average licit transaction |
+
+![robustness](results/analysis/robustness.png)
+
+Test AUPRC, mean over 5 seeds × draws (chance = 0.065):
+
+| Perturbation | MLP | GCN | GraphSAGE | GATv2 | CARE-GNN |
+|---|---|---|---|---|---|
+| clean | 0.606 | 0.526 | **0.692** | 0.677 | 0.536 |
+| 50% of edges removed | 0.606 | 0.577 | **0.668** | 0.664 | 0.564 |
+| all edges removed | 0.606 | 0.663 | **0.686** | 0.636 | 0.654 |
+| 1 camouflage edge per fraudster | **0.606** | 0.218 | 0.580 | 0.585 | 0.547 |
+| 5 camouflage edges | **0.606** | 0.083 | 0.435 | 0.344 | 0.508 |
+| 20 camouflage edges | **0.606** | 0.076 | 0.374 | 0.123 | 0.451 |
+| feature noise std 0.5 | 0.353 | 0.452 | **0.579** | 0.559 | 0.406 |
+| feature noise std 1.0 | 0.208 | 0.315 | 0.370 | **0.385** | 0.248 |
+| feature camouflage a = 0.5 | 0.417 | 0.420 | **0.546** | 0.423 | 0.346 |
+| feature camouflage a = 0.75 | 0.205 | 0.338 | **0.349** | 0.282 | 0.238 |
+| feature camouflage a = 1 | 0.114 | 0.188 | 0.137 | **0.207** | 0.206 |
+
+Fraud F1 on steps 35–42, before the dark-market shutdown (clean → 5 camouflage edges → 20 camouflage edges):
+MLP 0.715 → 0.715 → 0.715, GCN 0.523 → 0.004 → 0.000, GraphSAGE 0.727 → 0.240 → 0.108,
+GATv2 0.721 → 0.327 → 0.067, **CARE-GNN 0.576 → 0.571 → 0.544**.
+
+- **Camouflage edges are the attack that works.** A single link from each fraudster to an
+  honest transaction cuts GCN from 0.526 to 0.218 AUPRC. Five links push it to chance.
+  GATv2's attention does not save it: 0.677 → 0.123 at 20 links. GraphSAGE degrades more slowly,
+  because its own-feature weight still carries the signal.
+- **CARE-GNN is the only GNN that holds up against camouflage edges.** Its fraud F1 barely
+  moves (0.576 → 0.544 at 20 links), because the label-aware filter drops the added licit
+  neighbours. That is exactly what it was designed for, and the clearest win for CARE-GNN
+  anywhere in the project. It is still below the MLP, which ignores the graph and so cannot
+  be attacked through it.
+- **On Elliptic, the graph does not help the clean models much.** With every edge removed, GCN
+  *improves* (0.526 → 0.663, above the MLP) and so does CARE-GNN (0.536 → 0.654). GraphSAGE is
+  unchanged (0.692 → 0.686). 71 of the 165 features already summarise each node's neighbours,
+  so the graph adds little that the features don't. For GCN, blending in neighbours costs more than it gives.
+- **The graph helps when the features are attacked.** With noisy features, every GNN loses
+  less than the MLP: at std 0.5, GraphSAGE keeps 0.579 vs the MLP's 0.353. Averaging over neighbours
+  cancels independent noise. With camouflaged features (a = 0.5–0.75), GraphSAGE and GCN keep
+  more signal than the MLP, because their neighbours still look suspicious.
+- **The trade-off:** relying on the graph protects against feature camouflage and exposes the
+  model to edge camouflage. Relying on features does the opposite. Of the GNNs, GraphSAGE
+  balances the two best. CARE-GNN is the most robust to edge camouflage. GCN is the most fragile.
+
+### Analysis 2: errors by graph structure
+
+Test nodes are grouped by degree and by the true labels of their *labelled* neighbours.
+The labels are used only for grouping, never by the models.
+"None same label" for a fraud node means every labelled neighbour is licit: a fraudster
+camouflaged in the real data, not one we created. The MLP never sees the graph, so within a
+group the gap between a GNN and the MLP is the graph's effect. Shown for steps 35–42. After step 43,
+every model fails for reasons unrelated to structure. The full tables, including
+false-positive rates, AUPRC and steps 35–49, are in `results/analysis/topology.json`.
+
+![topology](results/analysis/topology.png)
+
+Fraud recall (share of fraudsters caught), steps 35–42, mean over 5 seeds:
+
+| Fraud node's labelled neighbours | # fraud | MLP | GCN | GraphSAGE | GATv2 | CARE-GNN |
+|---|---|---|---|---|---|---|
+| none labelled | 467 | 0.681 | 0.496 | **0.705** | 0.653 | 0.511 |
+| **all licit (camouflaged)** | 236 | **0.710** | 0.210 | 0.517 | 0.683 | 0.392 |
+| mixed | 55 | 0.371 | 0.247 | 0.353 | 0.465 | **0.469** |
+| all fraud | 156 | 0.469 | 0.472 | 0.495 | **0.527** | 0.481 |
+
+| Degree | # fraud | MLP | GCN | GraphSAGE | GATv2 | CARE-GNN |
+|---|---|---|---|---|---|---|
+| 1 | 569 | **0.635** | 0.376 | 0.589 | 0.606 | 0.385 |
+| 2 | 288 | 0.725 | 0.499 | 0.691 | **0.741** | 0.706 |
+| 3–4 | 40 | 0.165 | 0.260 | 0.235 | **0.340** | 0.240 |
+| 5+ | 17 | 0.153 | 0.012 | **0.259** | 0.141 | 0.024 |
+
+- **Camouflaged fraudsters are where GNNs lose.** The MLP catches 71% of fraudsters whose
+  labelled neighbours are all licit. GCN catches 21%, CARE-GNN 39% and GraphSAGE 52%. Only GATv2 (68%)
+  nearly keeps up: attention can down-weight the honest neighbours. This is the
+  edge-camouflage result of analysis 1 again, this time in the natural data.
+- **The graph helps when neighbours are fraud too.** For fraudsters with all-fraud or mixed
+  neighbours, the GNNs match or beat the MLP (GATv2 0.527 and CARE-GNN 0.469 vs the MLP's 0.469 and 0.371).
+  Within that group, AUPRC rises from the MLP's 0.31 to 0.50–0.51 for GraphSAGE and GATv2.
+- **Guilt by association.** Licit transactions whose labelled neighbours are all fraud get
+  flagged by GCN (5.1% false positives) and GATv2 (2.3%), but never by the MLP or GraphSAGE (0%).
+- **Most fraud has degree 1–2** (857 of 914 fraud nodes in steps 35–42). On degree 1, GCN
+  averages the node 50/50 with its single neighbour and catches 38% vs the MLP's 64%.
+  Higher-degree fraudsters are rare and hard for every model (recall ≤ 0.34).
+
+### What both analyses say
+
+Camouflage through edges is the main weakness of GNN fraud detectors on Elliptic. It shows up
+in the real data, for fraudsters whose neighbours are all licit, and it can be created
+on purpose with a handful of links. The architecture decides how much it hurts: GCN's forced averaging
+collapses, GraphSAGE's separate self-weight and GATv2's attention limit the damage, and
+CARE-GNN's label-aware filter is the only defence that holds up as more links are added.
+In return, the graph protects against noisy or camouflaged features, which the MLP cannot handle.
+
 ---
 
 ## How to run
@@ -316,11 +433,16 @@ kaggle kernels push -p kaggle
 #    reads final.jsonl from the attached gnn-fraud-tuning output
 kaggle kernels push -p kaggle/refit
 
-# d) check progress, then download outputs
+# d) Milestone 3 analyses on Elliptic (GPU, about 25 min): kaggle/analysis/elliptic_analysis.ipynb
+#    reads results/refit.jsonl, which push_code.sh uploads with the code
+kaggle kernels push -p kaggle/analysis
+
+# e) check progress, then download outputs
 kaggle kernels status sartma/gnn-fraud-tuning
 kaggle kernels output sartma/gnn-fraud-tuning -p kaggle_output
 kaggle kernels output sartma/gnn-fraud-elliptic-refit -p kaggle_output/refit
-#    then copy the .jsonl files into results/ and commit them
+kaggle kernels output sartma/gnn-fraud-elliptic-analysis -p kaggle_output/analysis
+#    then copy the .jsonl files (and results/analysis/) into results/ and commit them
 ```
 
 **Resuming:** `tune`, `final` and `refit` add one JSON line per run and skip runs that
@@ -376,6 +498,8 @@ python -m gnnfraud.cli [--root data] [--out results] [--threads N] <command>
   refit    [-m MODELS] [--src DIR]       Elliptic: retrain final runs on steps 1-34
   care-filter [-d DATASETS]              CARE-GNN: same-label share of all vs kept neighbours
   care-paper  [--epochs 31]              CARE-GNN with the paper's settings, two feature scalings
+  analysis [--src DIR] [--draws 3] [--report-only]
+                                         Elliptic: robustness + error analysis by graph structure
   summary  [--file final.jsonl]          mean ± std table (tagged runs listed separately)
 ```
 
@@ -396,7 +520,8 @@ samples neighbours per batch: 15, then 10 per hop, in batches of 1,024 nodes.
 
 ```
 gnnfraud/            data.py · models.py · care.py (CARE-GNN) · engine.py (train/eval) · cli.py
-kaggle/              gnn_fraud_kaggle.ipynb (tune+final) · refit/ (Elliptic refit)
+gnnfraud/analysis.py Milestone 3: perturbations, errors by degree / neighbour labels, figures
+kaggle/              gnn_fraud_kaggle.ipynb (tune+final) · refit/ (Elliptic refit) · analysis/ (Milestone 3)
                      code_dataset/ (metadata for the Kaggle code upload) · push_code.sh
 results/             tune.jsonl · final.jsonl · refit.jsonl  (one JSON line per run:
                      config, val/test metrics, per-epoch time, parameters, Elliptic F1 per time step;
@@ -404,6 +529,8 @@ results/             tune.jsonl · final.jsonl · refit.jsonl  (one JSON line pe
                      care_ablation.jsonl · care_paper.jsonl · care_filter.json  (CARE-GNN checks;
                      their s/epoch is ~4x too high because 3 runs shared the GPU, so take
                      efficiency numbers from final.jsonl / refit.jsonl only)
+                     analysis/  robustness.jsonl · topology.json · *.png · preds/ (test-node
+                                probabilities per model and seed; seed 0 adds embeddings)
 requirements.txt
 ```
 

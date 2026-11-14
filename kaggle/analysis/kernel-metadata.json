@@ -1,0 +1,15 @@
+{
+ "id": "sartma/gnn-fraud-elliptic-analysis",
+ "title": "gnn-fraud-elliptic-analysis",
+ "code_file": "elliptic_analysis.ipynb",
+ "language": "python",
+ "kernel_type": "notebook",
+ "is_private": true,
+ "enable_gpu": true,
+ "enable_internet": true,
+ "dataset_sources": [
+  "sartma/gnnfraud-code"
+ ],
+ "kernel_sources": [],
+ "competition_sources": []
+}

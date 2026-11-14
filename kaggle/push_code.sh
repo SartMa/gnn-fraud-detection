@@ -4,5 +4,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cp gnnfraud/*.py kaggle/code_dataset/
+cp results/refit.jsonl kaggle/code_dataset/   # refit configs + thresholds, read by the analysis notebook
 kaggle datasets version -p kaggle/code_dataset -m "${1:-update code}"
 echo "Wait until 'kaggle datasets status sartma/gnnfraud-code' says ready, then push a notebook."

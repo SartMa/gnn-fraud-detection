@@ -320,6 +320,23 @@ def cmd_care_paper(a):
                 print(f"[{ds}/{tag} seed {seed}] {_short(r)}", flush=True)
 
 
+def cmd_analysis(a):
+    """Milestone 3 on Elliptic: robustness + error analysis by graph structure (see analysis.py)."""
+    from . import analysis
+
+    out = osp.join(a.out, "analysis")
+    base = load_dataset("elliptic", a.root)
+    runs = [r for r in _read(osp.join(a.src or a.out, "refit.jsonl"))
+            if r["config"]["model"] in a.models and r["config"]["seed"] < a.seeds]
+    if not a.report_only:
+        if not runs:
+            raise SystemExit(f"no refit runs for {a.models} in {a.src or a.out}")
+        analysis.run_robustness(base, runs, out, draws=a.draws, log=lambda s: print(s, flush=True))
+    analysis.print_robustness(osp.join(out, "robustness.jsonl"))
+    analysis.run_topology(base, out)
+    analysis.make_figures(out)
+
+
 def cmd_summary(a):
     rs = _read(osp.join(a.out, a.file))
     src = a.file
@@ -408,6 +425,14 @@ def main():
     s.add_argument("--seeds", type=int, default=5)
     s.add_argument("--epochs", type=int, default=500, help="31 = the reference code's training length")
     s.set_defaults(fn=cmd_care_paper)
+
+    s = sub.add_parser("analysis", help="Elliptic: robustness + error analysis by graph structure")
+    s.add_argument("-m", "--models", nargs="+", default=DEFAULT_MODELS)
+    s.add_argument("--src", default=None, help="folder with refit.jsonl (default: --out)")
+    s.add_argument("--seeds", type=int, default=5)
+    s.add_argument("--draws", type=int, default=3, help="repeats of each random perturbation")
+    s.add_argument("--report-only", action="store_true", help="only rebuild tables and figures")
+    s.set_defaults(fn=cmd_analysis)
 
     s = sub.add_parser("summary")
     s.add_argument("--file", default="final.jsonl")
