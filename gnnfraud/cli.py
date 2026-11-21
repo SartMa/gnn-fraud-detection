@@ -49,6 +49,11 @@ def _key(cfg: dict) -> str:
                                 "class_weight", "batch_size", "fanout")}
     if cfg["model"] == "care":  # only for CARE, so keys of earlier runs stay the same
         keep.update({k: cfg[k] for k in CARE_KEYS})
+        # ablation-only options: added only when used, so existing keys don't change
+        if cfg.get("p_weight", -1.0) >= 0:
+            keep["p_weight"] = cfg["p_weight"]
+        if cfg.get("random_select"):
+            keep["random_select"] = True
     return hashlib.md5(json.dumps(keep, sort_keys=True).encode()).hexdigest()[:12]
 
 

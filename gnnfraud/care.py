@@ -66,16 +66,25 @@ class Relation:
         # position of each edge inside its target's block of edges
         self.rank = torch.arange(self.dst.numel(), device=device) - ptr[self.dst]
         self._dst_key = self.dst.double() * 4.0  # distances lie in [0, 2], so blocks never mix
+        self._rand_key = None
 
-    def select(self, score: torch.Tensor, p: float):
+    def select(self, score: torch.Tensor, p: float, random: bool = False):
         """Edge ids of the ceil(p * deg) nearest neighbours of every node, and all distances.
 
+        ``random=True`` keeps the same number of neighbours, chosen by a fixed random
+        priority per edge instead of by distance (an ablation: same amount of filtering,
+        no label-aware ranking). The priority is drawn once, from its own generator seeded
+        from the run's seed, so the same neighbours are used in training and evaluation.
         The returned ids are still grouped by target node, so they can build a CSR matrix.
         """
         d = (score[self.src] - score[self.dst]).abs()
+        if random and self._rand_key is None:
+            g = torch.Generator().manual_seed(torch.initial_seed() + 7)
+            self._rand_key = (2.0 * torch.rand(d.numel(), generator=g)).to(d.device)
+        rank_by = self._rand_key if random else d  # both in [0, 2]
         # Sort by (target, distance). Each target's block stays in the same place, because
         # edges are already sorted by target.
-        order = torch.argsort(self._dst_key + d.double())
+        order = torch.argsort(self._dst_key + rank_by.double())
         k = torch.ceil(self.deg.double() * p - 1e-9).long()  # tolerance stops 0.54*50 rounding up to 28
         return order[self.rank < k[self.dst]], d
 
@@ -90,13 +99,18 @@ class Relation:
 
 
 class CAREConv(nn.Module):
-    def __init__(self, in_dim: int, out_dim: int, num_rel: int, p_init: float = 0.5):
+    def __init__(self, in_dim: int, out_dim: int, num_rel: int, p_init: float = 0.5,
+                 p_weight: float | None = None, random_select: bool = False):
         super().__init__()
         self.sim = nn.Linear(in_dim, 1)         # label-aware similarity MLP (Eq. 2)
         self.lin = nn.Linear(in_dim, out_dim)   # W of Eq. 9, shared by self and all relations
         # Filtering thresholds p_r. A buffer, so it is saved with the best checkpoint.
         self.register_buffer("p", torch.full((num_rel,), float(p_init), dtype=torch.float64))
         self.rl_dist = [math.nan] * num_rel     # G_r of the last training pass (Eq. 5)
+        # Ablations only. The paper uses p_r both to decide how many neighbours to keep and
+        # as the relation's weight in Eq. 9. p_weight fixes that weight instead, and
+        # random_select keeps the same number of neighbours chosen at random.
+        self.p_weight, self.random_select = p_weight, random_select
 
     def forward(self, x, x_in, rels, rl_mask=None):
         """x: input embedding (used for similarity). x_in: same after dropout (aggregated).
@@ -108,8 +122,9 @@ class CAREConv(nn.Module):
         h = x_in
         for r, rel in enumerate(rels):
             p = float(self.p[r])
-            keep, d = rel.select(score, p)
-            h = h + p * rel.mean(keep, x_in)
+            keep, d = rel.select(score, p, random=self.random_select)
+            w = p if self.p_weight is None else self.p_weight
+            h = h + w * rel.mean(keep, x_in)
             if rl_mask is not None:
                 m = rl_mask[rel.dst[keep]]
                 self.rl_dist[r] = d[keep][m].mean().item() if bool(m.any()) else math.nan
@@ -124,11 +139,13 @@ class CAREGNN(nn.Module):
     """
 
     def __init__(self, in_dim: int, hidden: int = 64, layers: int = 1, dropout: float = 0.0,
-                 num_rel: int = 1, p_init: float = 0.5, out_dim: int = 2):
+                 num_rel: int = 1, p_init: float = 0.5, out_dim: int = 2,
+                 p_weight: float | None = None, random_select: bool = False):
         super().__init__()
         self.dropout = dropout
         self.convs = nn.ModuleList(
-            CAREConv(in_dim if i == 0 else hidden, hidden, num_rel, p_init) for i in range(layers))
+            CAREConv(in_dim if i == 0 else hidden, hidden, num_rel, p_init, p_weight, random_select)
+            for i in range(layers))
         self.head = nn.Linear(hidden, out_dim)
         self.rl_mask = None     # bool [N]: fraud training nodes, set by the trainer
         self.sim_logits = []    # per layer, from the last forward pass

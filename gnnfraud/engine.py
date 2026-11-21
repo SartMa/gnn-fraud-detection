@@ -64,6 +64,10 @@ class Config:
     p_init: float = 0.5
     undersample: bool = True      # balanced sample each epoch instead of class weights
     relations: str = "auto"
+    # CARE ablations only: fixed relation weight in Eq. 9 instead of p_r (-1 = use p_r, as
+    # in the paper), and keeping a fixed random subset of neighbours instead of the nearest.
+    p_weight: float = -1.0
+    random_select: bool = False
 
     def resolved(self) -> "Config":
         c = copy.copy(self)
@@ -158,7 +162,9 @@ class Runner:
             raise ValueError(f"relations must be multi, homo or auto, not {cfg.relations!r}")
         self.rel_names = list(rels)
         self.model = CAREGNN(d.num_features, cfg.hidden, cfg.layers, cfg.dropout,
-                             num_rel=len(rels), p_init=cfg.p_init).to(self.dev)
+                             num_rel=len(rels), p_init=cfg.p_init,
+                             p_weight=None if cfg.p_weight < 0 else cfg.p_weight,
+                             random_select=cfg.random_select).to(self.dev)
         self.x = d.x.to(self.dev)
         self.graph = [Relation(ei, d.num_nodes, self.dev) for ei in rels.values()]
         self.y_dev = self.y.clamp(min=0).to(self.dev)  # -1 (unlabelled) is never indexed

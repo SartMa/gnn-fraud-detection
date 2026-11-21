@@ -101,7 +101,7 @@ On Elliptic, the table above uses the refit. With the original training set (ste
 **What this says**
 - **GCN is below the no-graph MLP on all three datasets.** Averaging over neighbours hurts when fraudsters connect to honest nodes, which is the camouflage effect.
 - **GraphSAGE is best overall.** Keeping a node's own features separate from the neighbour summary is what helps.
-- **CARE-GNN helps most where camouflage is strongest.** YelpChi is the dataset with the most camouflage: only about 18% of a fraud review's R-T-R/R-S-R neighbours are fraud. There CARE-GNN is second on AUPRC (0.693), clearly above GATv2 and the MLP, with the best AUROC of all models (0.916). Its neighbour filter is responsible: without it, AUPRC falls to 0.577 ([ablation](#ablation)). On Amazon and Elliptic it is below the MLP. CARE-GNN sums a node and its neighbours before one shared weight matrix, so it can't keep the node's own features apart the way GraphSAGE does. On Amazon, giving it the merged graph (less neighbour mixing) lifts it to 0.891.
+- **CARE-GNN helps most where camouflage is strongest.** YelpChi is the dataset with the most camouflage: only about 18% of a fraud review's R-T-R/R-S-R neighbours are fraud. There CARE-GNN is second on AUPRC (0.693), clearly above GATv2 and the MLP, with the best AUROC of all models (0.916). Its filter does keep more fraud neighbours for fraudsters, but the [ablation](#ablation) shows that most of the gain comes from how much weight the neighbour average gets, not from which neighbours are kept. On Amazon and Elliptic it is below the MLP. CARE-GNN sums a node and its neighbours before one shared weight matrix, so it can't keep the node's own features apart the way GraphSAGE does. On Amazon, giving it the merged graph (less neighbour mixing) lifts it to 0.891.
 - **On Amazon the graph adds little:** the features alone already reach about 0.88 AUPRC.
 - **Elliptic collapses after time step 43** (the dark-market shutdown reported by Weber et al.). For steps 35–42, MLP, GraphSAGE and GATv2 reach about 0.66 F1, GCN 0.43 and CARE-GNN 0.50. Every model is at 0.03 or less for steps 43–49.
 
@@ -205,24 +205,33 @@ reduces camouflage but does not remove it.
 
 Each row is the tuned configuration with one change, 5 seeds, test AUPRC
 (`results/care_ablation.jsonl`). Elliptic uses the original protocol (train on steps 1–29,
-select on 30–34), not the refit. The first two changes are the paper's own ablation
-(Fixed-All and Fixed-Half, its Figure 4).
+select on 30–34), not the refit.
 
-| Variant | Elliptic | YelpChi | Amazon |
-|---|---|---|---|
-| **CARE-GNN** (RL thresholds, separate relations, under-sampling) | 0.409 ± 0.054 | 0.693 ± 0.010 | 0.865 ± 0.005 |
-| Fixed-All: keep every neighbour, no RL | 0.423 ± 0.048 | 0.577 ± 0.007 | 0.825 ± 0.002 |
-| Fixed-Half: keep the closest 50%, no RL | 0.390 ± 0.023 | 0.679 ± 0.004 | 0.861 ± 0.002 |
-| Merged graph as one relation | – | 0.638 ± 0.004 | **0.891 ± 0.002** |
-| Elliptic split into money-in / money-out relations | **0.476 ± 0.025** | – | – |
-| Class weights instead of under-sampling | 0.441 ± 0.041 | **0.705 ± 0.009** | 0.866 ± 0.004 |
+In the paper, the threshold p_r does two jobs: it sets how many neighbours are kept, and it
+weights their average in Eq. 9. The paper's own ablation (Fixed-All and Fixed-Half, its
+Figure 4) changes both at once. Rows B and C are our controls to separate the two effects:
+B keeps every neighbour at half weight, and C keeps a fixed random half (`--set p_weight=0.5`
+and `--set random_select=true`).
 
-- **Filtering is what makes CARE-GNN work.** Keeping every neighbour costs 0.116 AUPRC on
-  YelpChi and 0.040 on Amazon. On Elliptic, where a fraud node's neighbours are 40% fraud
-  anyway, it makes no difference.
-- **The RL adds little on top of a fixed filter.** Learned thresholds beat keeping the closest
-  50% by about 0.01 (0.014 on YelpChi, 0.004 on Amazon). Most of the gain comes from ranking
-  neighbours by predicted label, not from the exact share kept.
+| Variant | Neighbours kept | Weight on their average | Elliptic | YelpChi | Amazon |
+|---|---|---|---|---|---|
+| A. Fixed-All (paper): no filter, no RL | all | 1.0 | 0.423 ± 0.048 | 0.577 ± 0.007 | 0.825 ± 0.002 |
+| B. Keep all, half weight (control) | all | 0.5 | 0.416 ± 0.054 | 0.686 ± 0.002 | 0.862 ± 0.003 |
+| C. Random half (control) | random 50% | 0.5 | 0.367 ± 0.032 | 0.658 ± 0.006 | 0.847 ± 0.006 |
+| D. Fixed-Half (paper): closest 50%, no RL | closest 50% | 0.5 | 0.390 ± 0.023 | 0.679 ± 0.004 | 0.861 ± 0.002 |
+| **E. CARE-GNN** (RL thresholds) | closest p_r | p_r | 0.409 ± 0.054 | 0.693 ± 0.010 | 0.865 ± 0.005 |
+| Merged graph as one relation | | | – | 0.638 ± 0.004 | **0.891 ± 0.002** |
+| Elliptic split into money-in / money-out relations | | | **0.476 ± 0.025** | – | – |
+| Class weights instead of under-sampling | | | 0.441 ± 0.041 | **0.705 ± 0.009** | 0.866 ± 0.004 |
+
+- **Most of the gain over Fixed-All comes from the weight, not the filter.** Halving the
+  weight on the neighbour average while keeping every neighbour (A → B) gives +0.109 AUPRC on
+  YelpChi and +0.037 on Amazon. Everything CARE-GNN adds on top of that (B → E) is +0.007
+  and +0.003.
+- **The label-aware choice carries some signal.** Choosing the half by predicted label beats
+  choosing it at random (C → D: +0.021 on YelpChi, +0.014 on Amazon). But dropping neighbours,
+  even well-chosen ones, does not beat keeping them all at half weight (D vs B). The RL adds
+  +0.014 / +0.004 over a fixed 50%. On Elliptic, every variant falls within the noise.
 - **Separate relations help on YelpChi (+0.055) but hurt on Amazon (−0.026).** In Eq. 9 the node
   and the neighbour means of all relations are summed before the one shared weight matrix.
   Three relations add about 1.1× the node's own features in neighbour averages (the
