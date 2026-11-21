@@ -474,9 +474,10 @@ varied too. The next slide changes depth alone.
 the number of layers changed (1, 2, 3, 4, 8); everything else stays fixed. 3 seeds each.
 Note that 4 and 8 layers were outside the tuning range.
 
-**Chart:** line chart with one line per dataset (x = layers on a categorical axis 1, 2, 3, 4,
-8; y = test AUPRC) and ± std as a shaded band. Mark each dataset's tuned depth with a hollow
-circle.
+**Chart:** three small line charts, one per dataset. In each:
+- x = layers on a categorical axis (1, 2, 3, 4, 8); y = test AUPRC.
+- CARE-GNN is a thick green line with ± std as a shaded band, and its tuned depth marked with a hollow circle.
+- GCN (orange) and GraphSAGE (blue) are thin dashed reference lines, from the context table below.
 
 | Test AUPRC (3 seeds) | 1 layer | 2 layers | 3 layers | 4 layers | 8 layers |
 |---|---|---|---|---|---|
@@ -486,7 +487,18 @@ circle.
 
 ◯ = the depth chosen by tuning. Elliptic here trains on steps 1–29 and selects on 30–34 (no refit).
 
-**Validation AUPRC** (small grey table; the reliable trend on Elliptic):
+**Context: the same sweep for GCN and GraphSAGE** (thin reference lines in the chart; test AUPRC, 3 seeds):
+
+| | 1 | 2 | 3 | 4 | 8 |
+|---|---|---|---|---|---|
+| Elliptic · GCN | 0.410 | 0.475 | 0.452 | 0.427 | 0.336 |
+| Elliptic · GraphSAGE | 0.564 | 0.614 | 0.561 | 0.558 | 0.427 |
+| YelpChi · GCN | 0.276 | 0.319 | 0.316 | 0.276 | 0.262 |
+| YelpChi · GraphSAGE | 0.640 | 0.707 | 0.719 | 0.721 | 0.718 |
+| Amazon · GCN | 0.611 | 0.644 | 0.531 | 0.513 | 0.331 |
+| Amazon · GraphSAGE | 0.890 | 0.895 | 0.894 | 0.896 | 0.893 |
+
+**Validation AUPRC for CARE-GNN** (small grey table; on Elliptic this is the more reliable trend):
 
 | | 1 | 2 | 3 | 4 | 8 |
 |---|---|---|---|---|---|
@@ -507,10 +519,20 @@ circle.
 - **YelpChi: one hop is not enough** (0.593), and 2–4 layers form a plateau (≈ 0.685). 8 layers drops to 0.636.
 - **Elliptic:** test AUPRC jumps around between depths, but validation is flat up to 3 layers and falls at 4 and 8. Deep models don't help here either.
 - **Cost grows linearly** with depth: 8 layers is about 10× slower than 1 layer on YelpChi.
+- **Compared with the other GNNs,** CARE-GNN degrades less than GCN but more than GraphSAGE. From each model's best depth to 8 layers on Amazon:
+
+  | Model | Change from best depth to 8 layers |
+  |---|---|
+  | GCN | −0.313 |
+  | CARE-GNN | −0.185 |
+  | GraphSAGE | −0.003 |
 
 Notes: This is the classic over-smoothing effect. As layers are stacked, every node's
 representation becomes an average of a huge neighbourhood, and fraud and genuine nodes
-start to look alike. CARE's filter slows this down but does not stop it.
+start to look alike. CARE's filter slows this down but does not stop it. GraphSAGE barely
+changes because it keeps the node's own embedding in a separate weight, which works like a
+skip connection. That is the same design point as slides 14–15: how much neighbour signal
+is mixed into the node matters most.
 
 ---
 

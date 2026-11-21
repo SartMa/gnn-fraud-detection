@@ -215,11 +215,25 @@ class Runner:
 
     # ---------------- helpers ----------------
     def _loader(self, mask, shuffle):
-        d = Data(x=self.data.x, edge_index=self.data.edge_index, y=self.data.y,
-                 num_nodes=self.data.num_nodes)
-        return NeighborLoader(d, num_neighbors=self.cfg.fanout, batch_size=self.cfg.batch_size,
-                              input_nodes=mask, shuffle=shuffle,
-                              num_workers=self.cfg.num_workers)
+        if "_loader_data" not in self.__dict__:
+            self._loader_data = Data(x=self.data.x, edge_index=self.data.edge_index,
+                                     y=self.data.y, num_nodes=self.data.num_nodes)
+        return NeighborLoader(self._loader_data, num_neighbors=self.cfg.fanout,
+                              batch_size=self.cfg.batch_size, input_nodes=mask,
+                              shuffle=shuffle, num_workers=self.cfg.num_workers)
+
+    def _eval_loader(self, mask):
+        """Evaluation loaders are built once per mask and reused.
+
+        Building a loader converts the whole graph to CSC. Doing that on every validation
+        pass (hundreds of times per run on graphs of ~8M edges) exhausted RAM on the laptop.
+        Building a loader draws no random numbers, so predictions are unchanged.
+        """
+        cache = self.__dict__.setdefault("_eval_loaders", {})
+        hit = cache.get(id(mask))
+        if hit is None or hit[0] is not mask:
+            hit = cache[id(mask)] = (mask, self._loader(mask, shuffle=False))
+        return hit[1]
 
     def _train_epoch(self) -> float:
         if self.care:
@@ -258,7 +272,7 @@ class Runner:
             out, emb = out[idx], emb[idx]
         else:
             outs, embs = [], []
-            for b in self._loader(mask, shuffle=False):
+            for b in self._eval_loader(mask):
                 b = b.to(self.dev)
                 o, e = m(b.x, b.edge_index, return_emb=True)
                 outs.append(o[:b.batch_size])

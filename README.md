@@ -30,6 +30,9 @@ The course brief is `GNN Project Information.pdf` and our Milestone 1 deck is
 
 ### Left to do
 1. **Two analyses on Elliptic, across all three models** (GCN, GraphSAGE, CARE-GNN). Proposed: **robustness** (drop 10–50% of edges, add Gaussian noise to features) and **error analysis by graph structure** (accuracy by node degree, and by whether a node's neighbours share its class). `care.label_agreement` already measures neighbour label agreement for CARE.
+   Two analyses of the brief's six are already covered on Elliptic for all three models, so they could be presented instead ([Hyperparameters, depth and cost](#hyperparameters-depth-and-cost-all-models)):
+   - **Ablation:** depth 1, 2, 3, 4 and 8 layers.
+   - **Efficiency:** time per epoch, inference time, parameters and peak GPU memory, all on one GPU.
 2. **Optional checks:**
    - Run GraphSAGE on YelpChi once without feature scaling. Our YelpChi numbers are much higher than GADBench's. For CARE-GNN, scaling explains most of the gap ([reproduction check](#reproduction-check-against-the-paper)).
    - Find out why GCN on Elliptic (0.47 F1) is so far below Weber's GCN (0.63).
@@ -283,6 +286,90 @@ whether the implementation is at fault, `care-paper` runs the paper's configurat
 
 ---
 
+## Hyperparameters, depth and cost (all models)
+
+Everything in this section ran on one RTX 4070 Laptop GPU, one job at a time. Test AUPRC is
+the mean of 3 seeds. Elliptic uses the original protocol: train on steps 1–29, select on
+30–34, no refit.
+
+### What mattered in the random search
+
+How much mean validation AUPRC changes between a hyperparameter's best and worst value,
+averaged over the three datasets (`results/tune.jsonl`, 20 configurations per model and dataset).
+
+| | MLP | GCN | GraphSAGE | GATv2 | CARE-GNN |
+|---|---|---|---|---|---|
+| Layers | 0.023 | 0.065 | 0.017 | 0.031 | 0.034 |
+| Hidden size | 0.009 | 0.023 | 0.030 | 0.034 | 0.045 |
+| Dropout | 0.056 | 0.045 | 0.045 | 0.061 | 0.064 |
+| Learning rate | 0.033 | **0.104** | 0.015 | 0.021 | 0.022 |
+| Weight decay | 0.005 | 0.023 | 0.008 | 0.017 | 0.015 |
+
+- **Dropout matters most for four of the five models.** For GCN it's the learning rate: on Amazon, lr 0.001 gives 0.469 and lr 0.01 gives 0.683.
+- **Validation is a reliable guide on YelpChi but a weak one on Elliptic.** Spearman correlation between validation and test AUPRC across the 20 configurations is 0.82–0.99 on YelpChi but 0.31–0.85 on Elliptic.
+
+### Depth: one controlled sweep per model
+
+Each model's tuned configuration with only the number of layers changed
+(`results/sweep_depth_*.jsonl`). `*` marks the tuned depth.
+
+| Test AUPRC | 1 | 2 | 3 | 4 | 8 |
+|---|---|---|---|---|---|
+| Elliptic · MLP | 0.529 | 0.434 | 0.500* | 0.510 | 0.491 |
+| Elliptic · GCN | 0.410 | 0.475* | 0.452 | 0.427 | 0.336 |
+| Elliptic · GraphSAGE | 0.564 | 0.614* | 0.561 | 0.558 | 0.427 |
+| Elliptic · GATv2 | 0.550* | 0.535 | 0.435 | 0.549 | out of GPU memory |
+| Elliptic · CARE-GNN | 0.512 | 0.368* | 0.477 | 0.345 | 0.334 |
+| YelpChi · MLP | 0.570 | 0.603 | 0.604* | 0.603 | 0.597 |
+| YelpChi · GCN | 0.276 | 0.319 | 0.316* | 0.276 | 0.262 |
+| YelpChi · GraphSAGE | 0.640 | 0.707 | 0.719* | **0.721** | 0.718 |
+| YelpChi · GATv2 | 0.657 | 0.653* | 0.263 | – | – |
+| YelpChi · CARE-GNN | 0.593 | 0.687 | 0.684* | 0.683 | 0.636 |
+| Amazon · MLP | 0.894 | 0.876 | 0.874* | 0.876 | 0.893 |
+| Amazon · GCN | 0.611* | 0.644 | 0.531 | 0.513 | 0.331 |
+| Amazon · GraphSAGE | 0.890 | 0.895 | 0.894* | 0.896 | 0.893 |
+| Amazon · GATv2 | 0.893 | **0.899*** | 0.888 | – | – |
+| Amazon · CARE-GNN | 0.868* | 0.843 | 0.818 | 0.797 | 0.683 |
+
+GATv2 on YelpChi and Amazon samples neighbours per hop (15, then 10). From 4 hops on, the
+sample covers most of the graph, so depths 4 and 8 were not run there.
+
+- **GCN over-smooths.** From its best depth to 8 layers it loses 0.313 on Amazon (0.644 → 0.331) and 0.139 on Elliptic.
+- **GraphSAGE barely changes with depth** (−0.003 on YelpChi and Amazon at 8 layers). Its separate weight for the node itself acts like a skip connection.
+- **CARE-GNN is in between** (−0.185 on Amazon, −0.051 on YelpChi). **GATv2 collapses at 3 layers on YelpChi** (0.263).
+- **Depth doesn't matter for the MLP,** which has no graph to over-smooth.
+
+### CARE-GNN's similarity-loss weight λ₁
+
+Same setup, only λ₁ changed (`results/sweep_lambda_*.jsonl`; λ₁ = 2 is seeds 0–2 of the final runs).
+
+| Test AUPRC | λ₁ = 0 | 0.5 | 1 | 2 | 4 |
+|---|---|---|---|---|---|
+| Elliptic | 0.478 | 0.436 | 0.415 | 0.367 | 0.347 |
+| YelpChi | 0.692 | 0.705 | 0.697 | 0.686 | 0.690 |
+| Amazon | 0.842 | 0.868 | 0.868 | 0.868 | 0.868 |
+
+- **On Amazon, without the loss (λ₁ = 0) the scorer is untrained.** The RL then keeps most neighbours (thresholds 0.85 / 0.85 / 0.61) and AUPRC drops by 0.026.
+- **Any λ₁ > 0 gives the same result on Amazon.** With one layer, λ₁ only scales the gradient of the scorer's own parameters, which Adam normalises away.
+- **On Elliptic, test AUPRC falls as λ₁ grows** while validation stays flat at about 0.89.
+
+### Cost on one GPU
+
+Tuned configurations, median of 20 epochs after warm-up (`python -m gnnfraud.bench`, `results/bench.jsonl`):
+
+| ms per epoch · parameters · peak MB | MLP | GCN | GraphSAGE | GATv2 | CARE-GNN |
+|---|---|---|---|---|---|
+| Elliptic | 19 · 7,490 · 476 | 26 · 14,914 · 591 | 53 · 75,522 · 1,064 | 88 · 43,010 · 2,284 | 40 · 15,145 · 577 |
+| YelpChi | 6 · 37,506 · 321 | 81 · 37,506 · 1,166 | 67 · 74,370 · 743 | 1,049 · 42,242 · 913 | 99 · 37,797 · 811 |
+| Amazon | 2 · 36,610 · 187 | 31 · 3,586 · 838 | 60 · 19,906 · 683 | 92 · 40,450 · 428 | 28 · 1,820 · 672 |
+
+- **GATv2 on YelpChi and Amazon trains on sampled mini-batches,** which is why it is slow there.
+- **At 8 layers, full-batch GATv2 on Elliptic needs 10.9 GB,** more than this 8 GB GPU has. Training runs out of memory, and the benchmark (which spills into shared system memory) takes 18.8 s per epoch.
+- **Cost grows linearly with depth for the other GNNs.** At 8 layers, peak memory stays at or below 3.0 GB for all of them.
+- Repeat timings vary by about ±20%.
+
+---
+
 ## How to run
 
 The MLP/GCN/GraphSAGE/GATv2 results were trained on Kaggle (T4 GPU). CARE-GNN's were
@@ -359,6 +446,8 @@ $PY refit -m care                            # Elliptic steps 1-34 -> results/re
 # ablations (results/care_ablation.jsonl), each = best tuned config with one change
 F="--seeds 5 --file care_ablation.jsonl"
 $PY final -d all -m care --set rl=false p_init=1.0 --tag fixed-all $F
+$PY final -d all -m care --set rl=false p_init=1.0 p_weight=0.5 --tag all-weight-half $F
+$PY final -d all -m care --set rl=false p_init=0.5 random_select=true --tag random-half $F
 $PY final -d all -m care --set rl=false p_init=0.5 --tag fixed-half $F
 $PY final -d yelpchi amazon -m care --set relations=homo --tag merged-graph $F
 $PY final -d elliptic -m care --set relations=multi --tag in-out $F
@@ -372,6 +461,26 @@ $PY summary --file care_paper.jsonl
 ```
 
 If `data.dgl.ai` fails with an SSL error, the download falls back to the S3 bucket behind it.
+
+### 5. Depth sweeps, λ₁ sweep and the cost benchmark
+
+These take about 4 hours on the laptop GPU. Run **one job at a time**: three in parallel
+overloaded the 8 GB GPU and crashed. GATv2 with neighbour sampling needs `pyg_lib`. For
+torch 2.14 + CUDA 13.0 on Windows there is a wheel:
+`uv pip install --python .venv/Scripts/python.exe pyg_lib -f https://data.pyg.org/whl/torch-2.14.0+cu130.html`.
+
+```bash
+for D in elliptic yelpchi amazon; do
+  for L in 1 2 3 4 8; do      # GATv2 on YelpChi/Amazon: 1 2 3 only
+    $PY final -d $D -m mlp gcn sage gatv2 care --set layers=$L --tag layers-$L --seeds 3 --file sweep_depth_$D.jsonl
+  done
+  for LAM in 0 0.5 1 4; do
+    $PY final -d $D -m care --set lambda_sim=$LAM --tag lambda-$LAM --seeds 3 --file sweep_lambda_$D.jsonl
+  done
+done
+.venv/bin/python -m gnnfraud.bench                                   # tuned configs, all models
+.venv/bin/python -m gnnfraud.bench -m mlp gcn sage care --layers 1 2 3 4 8
+```
 
 ### CLI reference
 
@@ -405,6 +514,8 @@ samples neighbours per batch: 15, then 10 per hop, in batches of 1,024 nodes.
 
 ```
 gnnfraud/            data.py · models.py · care.py (CARE-GNN) · engine.py (train/eval) · cli.py
+                     bench.py (same-GPU cost benchmark)
+presentation/        care_gnn_slides.md (slide brief for the CARE-GNN part) · full_deck_draft.md
 kaggle/              gnn_fraud_kaggle.ipynb (tune+final) · refit/ (Elliptic refit)
                      code_dataset/ (metadata for the Kaggle code upload) · push_code.sh
 results/             tune.jsonl · final.jsonl · refit.jsonl  (one JSON line per run:
@@ -412,7 +523,8 @@ results/             tune.jsonl · final.jsonl · refit.jsonl  (one JSON line pe
                      CARE-GNN runs add learned thresholds per epoch and the GPU name)
                      care_ablation.jsonl · care_paper.jsonl · care_filter.json  (CARE-GNN checks;
                      their s/epoch is ~4x too high because 3 runs shared the GPU, so take
-                     efficiency numbers from final.jsonl / refit.jsonl only)
+                     efficiency numbers from bench.jsonl)
+                     sweep_depth_*.jsonl · sweep_lambda_*.jsonl · bench.jsonl  (all models)
 requirements.txt
 ```
 

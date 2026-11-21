@@ -1,6 +1,5 @@
-> **Draft, not final.** This is the five-model deck. The sections marked PENDING are filled in once
-> the depth sweeps and the efficiency benchmark have finished for all models. For the CARE-GNN slides,
-> use `care_gnn_slides.md`.
+> **Five-model deck.** All results are in, including the depth sweeps and the cost benchmark. For
+> the detailed CARE-GNN slides, use `care_gnn_slides.md`.
 
 # Slide brief: "Catching Fraudsters Who Try to Look Normal", Milestones 2 + 3
 
@@ -17,7 +16,7 @@ course instructor. Milestone 1 (the proposal) was already presented. This deck c
 Milestone 2 (three GNNs compared and tuned on three datasets) and the analysis the
 instructor asked for (hyperparameters, depth, efficiency).
 
-**Deck size:** 20 main slides plus an appendix of backup slides. Each main slide makes one
+**Deck size:** 23 main slides plus an appendix of backup slides. Each main slide makes one
 point, stated in its title. Slide titles below are written as that point, so keep them as
 full sentences.
 
@@ -473,11 +472,93 @@ so tuning there is partly luck.
 Notes: This is why CARE-GNN's Elliptic result has the largest spread (± 0.069): the setting
 that won on steps 30–34 did not transfer well.
 
-<<PENDING-DEPTH>>
+---
 
-<<PENDING-LAMBDA>>
+## 18. Hyperparameters (3/3): depth, where GCN over-smooths and GraphSAGE doesn't
 
-<<PENDING-EFFICIENCY>>
+**Experiment:** each model's tuned configuration with only the number of layers changed
+(1, 2, 3, 4, 8), 3 seeds each. Elliptic here trains on steps 1–29 and selects on 30–34
+(no refit). Depths 4 and 8 were outside the tuning range.
+
+**Chart:** three small line charts, one per dataset. x = layers on a categorical axis
+(1, 2, 3, 4, 8), y = test AUPRC, one line per model in the model colours. Mark each model's
+tuned depth with a hollow circle.
+
+| Test AUPRC (3 seeds) | 1 | 2 | 3 | 4 | 8 |
+|---|---|---|---|---|---|
+| Elliptic · MLP | 0.529 | 0.434 | 0.500 ◯ | 0.510 | 0.491 |
+| Elliptic · GCN | 0.410 | 0.475 ◯ | 0.452 | 0.427 | 0.336 |
+| Elliptic · GraphSAGE | 0.564 | 0.614 ◯ | 0.561 | 0.558 | 0.427 |
+| Elliptic · GATv2 | 0.550 ◯ | 0.535 | 0.435 | 0.549 | does not fit in 8 GB |
+| Elliptic · CARE-GNN | 0.512 | 0.368 ◯ | 0.477 | 0.345 | 0.334 |
+| YelpChi · MLP | 0.570 | 0.603 | 0.604 ◯ | 0.603 | 0.597 |
+| YelpChi · GCN | 0.276 | 0.319 | 0.316 ◯ | 0.276 | 0.262 |
+| YelpChi · GraphSAGE | 0.640 | 0.707 | 0.719 ◯ | 0.721 | 0.718 |
+| YelpChi · GATv2 | 0.657 | 0.653 ◯ | 0.263 | not run | not run |
+| YelpChi · CARE-GNN | 0.593 | 0.687 | 0.684 ◯ | 0.683 | 0.636 |
+| Amazon · MLP | 0.894 | 0.876 | 0.874 ◯ | 0.876 | 0.893 |
+| Amazon · GCN | 0.611 ◯ | 0.644 | 0.531 | 0.513 | 0.331 |
+| Amazon · GraphSAGE | 0.890 | 0.895 | 0.894 ◯ | 0.896 | 0.893 |
+| Amazon · GATv2 | 0.893 | 0.899 ◯ | 0.888 | not run | not run |
+| Amazon · CARE-GNN | 0.868 ◯ | 0.843 | 0.818 | 0.797 | 0.683 |
+
+**Takeaways:**
+- **GCN over-smooths.** From its best depth to 8 layers it loses 0.313 on Amazon (0.644 → 0.331).
+- **GraphSAGE is unaffected** (−0.003 on YelpChi and Amazon). Its separate weight for the node itself acts like a skip connection.
+- **CARE-GNN is in between** (−0.185 on Amazon).
+- **GATv2 collapses at 3 layers on YelpChi** (0.263).
+- **The MLP has no graph, so depth hardly matters for it.**
+
+Notes: "not run" — GATv2 on YelpChi and Amazon samples neighbours per hop (15, then 10).
+From 4 hops on, the sample covers most of the graph, so we stopped at 3. At 8 layers,
+full-graph GATv2 on Elliptic needs 10.9 GB of GPU memory.
+
+---
+
+## 19. CARE-GNN's own knob: the similarity loss must be on, but its weight hardly matters
+
+Each dataset's tuned CARE-GNN, with only λ₁ (the weight of the similarity loss) changed. 3 seeds.
+
+| Test AUPRC | λ₁ = 0 | 0.5 | 1 | 2 (paper) | 4 |
+|---|---|---|---|---|---|
+| Elliptic | 0.478 | 0.436 | 0.415 | 0.367 | 0.347 |
+| YelpChi | 0.692 | 0.705 | 0.697 | 0.686 | 0.690 |
+| Amazon | 0.842 | 0.868 | 0.868 | 0.868 | 0.868 |
+
+**Takeaways:**
+- **On Amazon, turning the loss off (λ₁ = 0) leaves the scorer untrained.** The RL then keeps most neighbours (0.85 / 0.85 / 0.61), and AUPRC drops by 0.026.
+- **Any λ₁ > 0 gives the same Amazon result.** With one layer, the Adam optimiser normalises away the loss scale.
+- **On Elliptic, test AUPRC falls as λ₁ grows** while validation stays flat (≈ 0.89): the time-shift problem again.
+
+---
+
+## 20. Cost on one GPU: CARE-GNN is as cheap as GCN and GraphSAGE; GATv2 is the expensive one
+
+Every model's tuned configuration, timed on the same GPU (RTX 4070 Laptop), one model at a
+time. Median of 20 training epochs.
+
+**Chart:** scatter of test AUPRC (y) against time per epoch (x, log scale), one panel per
+dataset, in model colours.
+
+| Time per epoch (ms) | MLP | GCN | GraphSAGE | GATv2 | CARE-GNN |
+|---|---|---|---|---|---|
+| Elliptic | 19.1 | 26.3 | 52.5 | 88.2 | 39.8 |
+| YelpChi | 5.9 | 81.3 | 66.8 | 1,049.4† | 98.9 |
+| Amazon | 2.1 | 31.4 | 59.9 | 92.0† | 28.0 |
+
+| Parameters / peak GPU memory (MB) | MLP | GCN | GraphSAGE | GATv2 | CARE-GNN |
+|---|---|---|---|---|---|
+| Elliptic | 7,490 / 476 | 14,914 / 591 | 75,522 / 1,064 | 43,010 / 2,284 | 15,145 / 577 |
+| YelpChi | 37,506 / 321 | 37,506 / 1,166 | 74,370 / 743 | 42,242 / 913† | 37,797 / 811 |
+| Amazon | 36,610 / 187 | 3,586 / 838 | 19,906 / 683 | 40,450 / 428† | 1,820 / 672 |
+
+† GATv2 on YelpChi and Amazon trains on sampled mini-batches (full-graph attention would not fit), which makes it slow.
+
+**Takeaways:**
+- **GATv2 on YelpChi is about 10× slower than any other GNN.**
+- **Depth makes attention expensive.** At 8 layers, full-graph GATv2 on Elliptic needs 10.9 GB, more than the GPU has (18.8 s per epoch once it spills into system memory).
+- **Every other GNN stays at or below 3.0 GB, even at 8 layers.**
+- **On Amazon, CARE-GNN is the smallest GNN** (1,820 parameters).
 
 ---
 
@@ -502,7 +583,7 @@ feature standardisation explains most of it.
 
 ## 22. Conclusions
 
-Five short statements, each with one number:
+Six short statements, each with one number:
 
 1. **Camouflage is real.** A fraud account on Amazon has 91% honest neighbours, and a fraud review on YelpChi 82%.
 2. **Averaging blindly fails.** GCN is below the no-graph MLP on all three datasets.
@@ -510,7 +591,7 @@ Five short statements, each with one number:
 4. **How much neighbour information is mixed in matters more than which neighbours.** CARE-GNN's filter doubles a fraudster's share of fraud neighbours. But halving the neighbour weight alone gives +0.109 AUPRC on YelpChi, and the filter adds only +0.007 on top of that.
 5. **Time shift beats every model.** On Elliptic, all models fall to F1 ≈ 0 after the dark-market shutdown.
 
-<<PENDING-CONCLUSION-HP>>
+6. **Depth needs protection.** At 8 layers GCN loses 0.313 AUPRC on Amazon, while GraphSAGE, which keeps the node's own signal separate, loses 0.003.
 
 ---
 
