@@ -6,7 +6,7 @@ A reference to come back to. Every number here comes from the result files:
 - `results/analysis/` for the Milestone 3 analyses on Elliptic.
 
 Contents:
-- [0. Basics](#0-basics-read-once): the task, the metrics, how we train
+- [0. Basics](#0-basics-read-once): the task, what each model computes, the metrics, config terms, the exact training recipe
 - [1. Elliptic](#1-elliptic)
 - [2. YelpChi](#2-yelpchi) (to come)
 - [3. Amazon](#3-amazon) (to come)
@@ -33,7 +33,63 @@ of GNN copes best?
 | GATv2 | Learns an attention weight for each neighbour (self included), so it can ignore some neighbours. |
 | CARE-GNN | For each edge type, drops the neighbours whose predicted label looks least like the node's own, then aggregates the rest. A small reinforcement-learning (RL) rule learns how many to keep. |
 
-All share one shape: `[dropout → layer → ReLU] × L → Linear → 2 classes`.
+All share one shape: `[dropout → layer → ReLU] × L → dropout → Linear → 2 scores`.
+
+### What each layer computes, exactly (checked against the code and PyG 2.8)
+
+Notation:
+- `h_i` = node i's vector going into the layer;
+- `N(i)` = its neighbours, `d_i` = how many it has (its degree);
+- `W`, `b` = learned weights and bias.
+
+Each layer's output then goes through ReLU.
+
+**MLP** (`nn.Linear`): `h_i' = W h_i + b`. Neighbours never appear.
+
+**GCN** (`GCNConv`, with self-loops and symmetric normalisation, as in Weber et al.):
+
+    h_i' = Σ over j in N(i) ∪ {i} of  [ 1 / sqrt((d_i+1)(d_j+1)) ] · W h_j  + b
+
+- The node itself is just one more term, with weight `1/(d_i+1)`, **and it goes through
+  the same `W` as its neighbours**.
+- Checked on a tiny graph: a degree-1 node keeps 1/2 of itself, a degree-2 node 1/3.
+- So the more neighbours a node has, the less of its own signal survives. There is no
+  way for GCN to say "trust myself more".
+
+**GraphSAGE** (`SAGEConv`, mean aggregation, root weight on):
+
+    h_i' = W_self h_i  +  W_nbr · mean over j in N(i) of h_j  +  b
+
+- Two **separate** weight matrices. The model can learn to trust the node's own features
+  and use neighbours only as extra evidence, or down-weight them.
+- A node with no neighbours just gets `W_self h_i + b`.
+
+**GATv2** (`GATv2Conv`, self-loops on, LeakyReLU slope 0.2, heads concatenated).
+For each head k:
+
+    score_ij = a_k · LeakyReLU( W_k,target h_i + W_k,source h_j )        for j in N(i) ∪ {i}
+    α_ij     = softmax over j of score_ij        (the weights sum to 1 over neighbours + self)
+    h_i'     = concat over heads of  Σ_j α_ij · W_k,source h_j   + b
+
+- Each neighbour (and the node itself) gets a learned weight `α` that depends on both
+  nodes' features. It can give the node itself most of the weight, or ignore a neighbour.
+- Dropout is also applied to the `α`s during training.
+
+**CARE-GNN** (`gnnfraud/care.py`). For each edge type r, inside each layer:
+1. A tiny scorer gives each node a fraud score `s = w · h + c`. It is trained directly on
+   the labels with its own loss, the "Simi" loss.
+2. Distance from i to neighbour j: `|tanh(s_i) − tanh(s_j)|`. This compares *predicted
+   labels*, not raw features.
+3. Keep only the `ceil(p_r · d_i)` closest neighbours.
+4. Combine:
+
+       h_i' = W [ h_i + Σ_r p_r · mean over kept j of h_j ] + b
+
+   The node itself and the neighbour means are **added together before one shared `W`**.
+   This is like GCN, not like GraphSAGE's separate weights.
+5. Once per epoch, the RL rule moves each `p_r` by ±0.02. If fraud nodes' kept neighbours
+   did not get further away, it adds 0.02; otherwise it subtracts 0.02. `p_r` freezes once
+   it starts oscillating: its last 10 moves sum to at most ±2.
 
 ### Metrics, explained
 
@@ -193,19 +249,56 @@ ReLU sets negative numbers to 0, which lets the model learn non-linear patterns.
    - Test (35–49) is still untouched.
    - The refit numbers are the ones we report for Elliptic.
 
-### How every model is trained (identical recipe)
-1. **Features:** standardise each feature with the training set's mean and std only.
-2. **Graph:** edges made undirected, duplicates merged, self-loops removed.
-3. **Loss:** cross-entropy with class weights `0.5/(1-π)` (genuine) and `0.5/π` (fraud),
-   where π is the training fraud rate.
+### How every model is trained (identical recipe; file references in brackets)
+1. **Features** (`data.py`):
+   - Each feature is standardised, `(x − mean) / std`, using the **training nodes' mean
+     and std only**.
+   - On Elliptic these statistics come from steps 1–29 and are kept unchanged for the refit.
+   - Features with std ≈ 0 are left unscaled.
+2. **Graph** (`data.py`):
+   - Self-loops removed, edges made undirected (A→B also gives B→A), duplicates merged.
+   - YelpChi and Amazon use the merged `homo` graph from the `.mat` file.
+   - CARE-GNN gets the separate relation graphs, cleaned the same way.
+3. **Unlabelled nodes** (Elliptic's unknowns, Amazon's first 3,305) stay in the graph and
+   pass their features to neighbours. They are never in the loss or the metrics.
+4. **Loss** (`engine.py`):
+   - Cross-entropy with class weights `0.5/(1−π)` (genuine) and `0.5/π` (fraud), where π
+     is the training fraud rate. This makes both classes count equally in total.
    - CARE-GNN instead uses its paper's recipe: each epoch, all fraud training nodes plus
-     the same number of random genuine ones, and no class weights.
-   - CARE-GNN also adds its similarity ("Simi") loss with weight λ = 2.
-4. **Optimiser:** Adam.
-5. **Epochs:** up to **500**. Validation AUPRC is checked after every epoch, training
-   stops after **50** epochs with no improvement, and the best epoch's weights are kept.
-6. **Threshold:** picked on validation to maximise fraud F1, then applied to test.
-7. **Tuning:** 20 random configurations per model–dataset pair from this grid:
+     the same number of freshly drawn random genuine ones, with no class weights.
+   - CARE-GNN also adds `2 × Simi loss` for each layer.
+5. **Optimiser:** Adam with PyTorch defaults (β = 0.9, 0.999), the tuned learning rate and
+   weight decay. There is no learning-rate schedule and no gradient clipping.
+6. **One epoch:**
+   - Full-batch models (everything except GATv2 on YelpChi and Amazon): one forward pass
+     over the whole graph, loss on the training nodes, **one weight update**.
+   - Mini-batch GATv2: the training nodes are shuffled into batches of 1,024. Each batch
+     samples 15 neighbours per node at hop 1 and 10 at hop 2 (PyG `NeighborLoader`), and
+     there is one update per batch.
+7. **Early stopping:**
+   - After every epoch the model is switched to evaluation mode (dropout off) and scores
+     the validation nodes.
+   - Training stops when validation AUPRC hasn't improved for **50** epochs, or at
+     **500** epochs, and the best epoch's weights are restored.
+   - Mini-batch GATv2 also scores validation and test through sampled neighbourhoods, so
+     its evaluation is slightly random.
+8. **Threshold:** sklearn `precision_recall_curve` on validation; pick the cut-off with the
+   highest fraud F1 and apply it unchanged to test.
+9. **Randomness:**
+   - `seed` fixes Python, NumPy and PyTorch randomness.
+   - GPU sparse operations are not bit-exact, so rerunning the same seed can move a score
+     by about 0.01. For example, the Milestone 3 retrain of GCN gave 0.526 AUPRC vs 0.523
+     in the refit.
+   - The data split uses its own fixed seed (42).
+10. **Tuning** (`cli.py tune`): 20 random configurations per model–dataset pair from the
+   grid below.
+   - Each pair's list is fixed (generated from the pair's name), so a restarted run picks
+     up where it stopped.
+   - The pairs are run round-robin (trial 1 for every pair, then trial 2, …).
+   - All tuning runs use seed 0.
+   - GATv2 only gets configurations where `hidden` divides evenly by `heads`.
+
+   The grid:
 
    | Hyperparameter | Values |
    |---|---|
@@ -217,13 +310,20 @@ ReLU sets negative numbers to 0, which lets the model learn non-linear patterns.
    | GATv2 heads | {2, 4} |
 
    The configuration with the best **validation** AUPRC wins.
-8. **Final runs:** the winning configuration is retrained with **5 seeds** (0–4).
+11. **Final runs:** the winning configuration is retrained with **5 seeds** (0–4).
    Results are reported as mean ± std. The seed changes only initialisation and
    sampling; the data split is fixed.
-9. **Hardware:**
+12. **Hardware:**
    - MLP, GCN, GraphSAGE, GATv2: Kaggle Tesla T4. Tuning plus final seeds took 5.4 h.
    - CARE-GNN: a teammate's RTX 4070 laptop GPU, so its times are not comparable.
-10. **The test set is never used** for any choice: not the configuration, the epoch or the threshold.
+13. **The test set is never used** for any choice: not the configuration, the epoch or the threshold.
+
+### How to read the "why" sections
+Every explanation is tagged with how we know it:
+- **[measured]** = a number from our own runs;
+- **[cited]** = stated in a paper (quoted with its numbers);
+- **[reasoned]** = follows from how the model computes, not separately tested;
+- **[untested]** = a plausible idea we have not checked. It says what would check it.
 
 ---
 
@@ -321,6 +421,22 @@ CARE-GNN seeds 0 and 3 ran into the 500-epoch cap, so they may be under-trained.
 | GATv2 | 0.948 | 0.590 | 0.881 | 0.571 | 0.772 |
 | CARE-GNN | 0.901 | 0.409 | 0.855 | 0.447 | 0.706 |
 
+**Precision, recall and confusion matrix (refit, at each run's threshold, mean of 5 seeds).**
+These come from the test predictions saved by the Milestone 3 retrain
+(`results/analysis/preds/`). That retrain matches the refit to within about 0.01 F1, so
+F1 here differs slightly from the table above.
+
+| Model | Precision | Recall | Fraud F1 | True fraud caught (TP) | Fraud missed (FN) | False alarms (FP) | Licit correctly passed (TN) |
+|---|---|---|---|---|---|---|---|
+| MLP | 0.768 | 0.539 | 0.632 | 584 | 499 | 185 | 15,402 |
+| GCN | 0.736 | **0.341** | 0.457 | 369 | **714** | 149 | 15,438 |
+| GraphSAGE | **0.909** | 0.508 | 0.651 | 550 | 533 | **56** | 15,531 |
+| GATv2 | 0.825 | 0.531 | 0.643 | 575 | 508 | 129 | 15,458 |
+| CARE-GNN | 0.713 | 0.399 | 0.511 | 432 | 651 | 183 | 15,404 |
+
+On steps 35–42 only (before the shutdown), GraphSAGE has precision 0.925, recall 0.600
+and AUPRC 0.800.
+
 **Fraud F1 per test time step (refit):**
 
 | Step | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 |
@@ -356,64 +472,214 @@ CARE-GNN seeds 0 and 3 ran into the 500-epoch cap, so they may be under-trained.
   | Split edges into money-in and money-out relations | **0.476 ± 0.025** |
   | Class weights instead of under-sampling | 0.441 ± 0.041 |
 
-### 1.5 Why the models behaved this way
-- **Every model collapses after step 43.** A large dark market shut down then (Weber et
-  al.), and the fraud that came after looks different from anything in training. This
-  is a data problem, not a model problem.
-- **Validation (0.90–0.95) is much higher than test (0.41–0.59).** Two reasons:
-  - Steps 30–34 resemble the training period, while the test steps drift.
-  - Validation has more fraud (16.8% vs 6.5%), and AUPRC rises with the fraud rate.
+### 1.5 Why the models behaved this way (tagged; see "How to read the why sections")
 
-  So validation scores here are optimistic.
-- **The refit helps every model** (GraphSAGE 0.581 → 0.692, MLP 0.488 → 0.606), because
-  steps 30–34 are the most recent, most test-like data.
-- **The MLP is already strong** because 72 of its features are pre-computed neighbour
-  summaries. The "graph signal" is partly baked into the features.
-- **GraphSAGE is best:** a separate weight for the node itself, plus neighbour
-  information on top. It is also the biggest model (75k params).
-- **GATv2 is close behind:** attention can down-weight unhelpful neighbours.
-- **GCN is worst, below the MLP.** With degree about 2, GCN's own-feature share is only
-  about 1/3 (self-loop weight 1/(d+1)). Most of a fraud node's neighbours are unlabelled
-  transactions, mostly licit in reality. The node's own signal gets diluted.
-- **CARE-GNN is second worst:**
-  - Elliptic has only one edge type, so the per-relation filter has nothing to choose between.
-  - It sums self and neighbours before one shared weight, with no separate self weight
-    like GraphSAGE has.
-  - Under-sampling uses only 2,871 + 2,871 of 26,381 training nodes per epoch.
-  - Its learned `p` jumps around between seeds, which gives the highest std (±0.069).
-  - The ablation agrees: splitting money-in/out (+0.067) and using class weights
-    (+0.032) both help.
-- **The chosen thresholds are about 0.85–0.93, not 0.5.** A fraud mistake costs about 8×
-  a licit one in the loss (weights 4.59 vs 0.56), which pushes probabilities up. Choosing the threshold on
-  validation matters: the MLP's fraud F1 goes from 0.438 at 0.5 to 0.632.
+Two Milestone 3 measurements are used as evidence below. Both use the trained refit
+models and change only what they see **at test time**:
+- **"Edges removed":** every edge deleted, so each node sees only itself.
+- **"Neighbour-label groups":** test fraud nodes grouped by the labels of their labelled
+  neighbours. "All labelled neighbours licit" is natural camouflage.
 
-### 1.6 Compared with published results (Weber et al. 2019, same train 1–34 / test 35–49)
-| Model | Weber illicit F1 | Ours (fraud F1) |
+Group numbers are for steps 35–42, to keep the post-shutdown collapse out.
+
+#### A. Things that affect every model
+
+**1. The collapse after step 43 is a change in the data, not a weakness of one model.**
+- [measured] Every model, including the MLP that never sees the graph, has fraud F1 ≤
+  0.08 on steps 43–49, against 0.43–0.67 on 35–42.
+- [cited] Weber: after the dark market closes at step 43, "this event causes all methods
+  to perform poorly". Even a random forest retrained after every test step can't recover.
+- [measured] Fraud also becomes rare: 24, 24, 5, 2, 22, 36, 56 fraud nodes per step,
+  against 33–239 before.
+
+**2. Validation looks much better than test.**
+- [measured] Before the refit, validation AUPRC was 0.90–0.95 but test was 0.41–0.59.
+- [measured] Part of this is arithmetic. Chance-level AUPRC equals the fraud rate, which is
+  16.8% on validation vs 6.5% on test. The same ranking quality gives a higher AUPRC
+  where fraud is more common.
+- [measured] Part is the step-43 collapse: on steps 35–42 alone, test AUPRC is
+  0.64–0.80.
+- [measured] **Consequence:** validation is a noisy guide to test here. Among MLP tuning
+  trials, the best on validation (0.920) scored 0.540 on test. A trial with validation
+  0.910 scored 0.578, and one with 0.882 scored 0.580. "Best configuration" on Elliptic is
+  partly luck.
+
+**3. The refit helps every model.**
+- [measured] GraphSAGE 0.581 → 0.692, MLP 0.488 → 0.606, GATv2 0.590 → 0.674, GCN
+  0.471 → 0.523, CARE-GNN 0.409 → 0.539.
+- [reasoned] It adds 13% more labelled nodes (26,381 → 29,894) and 21% more fraud
+  (2,871 → 3,462), all from the most recent steps, closest in time to the test.
+- [untested] We can't say whether "more data" or "more recent data" matters more. Training
+  on 1–29 plus a random 5 steps from earlier would separate them.
+
+**4. The thresholds are about 0.85–0.93, not 0.5.**
+- [reasoned] The class weights (4.59 vs 0.56, about 8:1) make the loss behave as if fraud
+  were 50% of the data instead of about 11%. The model's probabilities are therefore
+  inflated, and the best F1 cut-off moves up.
+- [measured] Choosing the threshold on validation matters: MLP fraud F1 is 0.438 at 0.5
+  and 0.632 at its chosen threshold.
+
+**5. The MLP is already strong without a graph.**
+- [measured] MLP 0.606 AUPRC, about 9× chance.
+- [cited] Weber: the 72 aggregated features summarise each transaction's one-hop
+  neighbours (computed by the dataset creators). In Weber, a random forest drops from
+  0.788 F1 with all features to 0.694 with local features only. Their MLP barely
+  changes (0.653 vs 0.649), so the evidence is clear for the forest and weak for the MLP.
+
+  So part of the "graph" information is already inside the MLP's input.
+- [measured, see 1.5-B6] At test time, GraphSAGE gains almost nothing from neighbours.
+  That fits the graph having little to add beyond those features.
+
+#### B. Each model vs the others
+
+**6. GraphSAGE is best overall, and it wins on precision.**
+- [measured] Recall is similar to the MLP's (0.508 vs 0.539). Precision is much higher:
+  0.909 vs 0.768, with **56 false alarms vs 185**. It has the lowest false-alarm rate in
+  every neighbour-label group.
+- [measured] It is not one lucky configuration. All 20 GraphSAGE tuning trials reach
+  validation AUPRC ≥ 0.898 (median 0.940). The MLP's 20 trials have median 0.882.
+- [measured] It is not just model size. MLP trials at 128 wide reach only 0.840–0.920.
+- [measured, important] Removing **all** edges at test time barely changes GraphSAGE:
+  0.692 → 0.686 on 35–49, and 0.800 → 0.813 on 35–42. On clean Elliptic, GraphSAGE's test
+  predictions **barely use the neighbours**. Its `W_self` path does nearly all the work.
+- [untested] So where does its lead over the MLP come from? One idea: training *with*
+  neighbours shaped `W_self` into a better feature detector, for example because the
+  neighbour term acts as a regulariser. Training GraphSAGE with no edges (and an MLP
+  with GraphSAGE's exact configuration) on Kaggle would test this. Until then this is an
+  open question, and we should say so in the presentation.
+
+**7. GATv2 is second, and it does use the graph.**
+- [measured] Removing all edges lowers GATv2 from 0.677 to 0.636. It is the only model
+  that clearly loses from losing its edges.
+- [measured] On naturally camouflaged fraud (all labelled neighbours licit, 236 fraud
+  nodes), GATv2 keeps recall at 0.68, close to the MLP's 0.71. GraphSAGE gets 0.52 and
+  GCN 0.21.
+- [reasoned] Attention can give the node itself most of the weight (`α_ii`), so licit
+  neighbours don't drown it out.
+- [measured, Milestone 3] When we add 20 fake edges from each test fraud node to random
+  licit nodes, GATv2 falls to 0.123 AUPRC. Its attention did not learn to reject
+  arbitrary licit neighbours, only the ones it saw in training.
+
+**8. GCN is worst, below the MLP, because the graph actively hurts it.**
+- [measured] With **all edges removed at test time, GCN improves from 0.526 to 0.663**,
+  which is better than the MLP's 0.606.
+- [measured] The improvement is steady as edges are removed:
+
+  | Edges removed | 0% | 30% | 50% | 70% | 100% |
+  |---|---|---|---|---|---|
+  | GCN AUPRC | 0.526 | 0.555 | 0.577 | 0.610 | 0.663 |
+
+  On this data, GCN's neighbour mixing is a net loss.
+- [measured] It loses on **recall, not precision**: recall 0.341 vs MLP 0.539, precision
+  0.736 vs 0.768. GCN *misses* fraud; it doesn't raise more false alarms.
+- [measured] The missed fraud is the camouflaged fraud. When all labelled neighbours are
+  licit, GCN recall is **0.21 vs the MLP's 0.71**.
+- [reasoned] This follows from the formula. A node's own features get weight
+  `1/(d+1)` and go through the **same `W`** as its neighbours, so GCN can't keep its own
+  signal apart. A fraud node with two licit neighbours keeps only 1/3 of itself.
+- [measured, caveat] The degree breakdown doesn't follow a clean "worse with more
+  neighbours" line:
+
+  | Degree | GCN recall | MLP recall |
+  |---|---|---|
+  | 1 | 0.38 | 0.64 |
+  | 2 | 0.50 | 0.73 |
+  | 3–4 | 0.26 | 0.17 |
+  | 5+ | 0.01 | 0.15 |
+
+  The 3–4 and 5+ groups have only 40 and 17 fraud nodes, so they are noisy. The
+  neighbour-label evidence is the stronger argument.
+
+**9. CARE-GNN is second worst on clean data, but the most robust to fake edges.**
+- [measured] Like GCN, it gets *better* without edges: 0.536 → 0.654.
+- [reasoned] Its layer adds `h_i + p·mean(neighbours)` before one shared `W`, which is
+  the same "no separate self weight" problem as GCN.
+- [reasoned] Its distinctive strength, choosing between edge types, has nothing to work
+  with here: Elliptic gives it a single merged relation.
+- [measured] The ablation (train 1–29 protocol):
+
+  | Change | AUPRC |
+  |---|---|
+  | Normal | 0.409 |
+  | Splitting edges into money-in and money-out relations | **0.476** (+0.067) |
+  | Class weights instead of under-sampling | 0.441 (+0.032) |
+  | Turning the filter off | 0.423 (+0.014, i.e. the filter itself doesn't help on clean Elliptic) |
+- [measured] It is unstable. The learned keep-share `p` ends anywhere between 0.04 and
+  0.50 depending on the seed, and it has the largest seed-to-seed spread (± 0.069).
+- [reasoned] Under-sampling trains on only 2,871 + 2,871 of 26,381 nodes per epoch, and
+  a different licit subset each time. That adds noise. The class-weights ablation (+0.032)
+  agrees.
+- [measured, Milestone 3] With 20 fake licit edges added per fraud node, CARE-GNN still
+  scores 0.451 AUPRC and keeps recall at about 0.42. GraphSAGE falls to 0.374, GATv2 to
+  0.123 and GCN to 0.076. **Its filter does exactly what it was designed for: it drops
+  injected camouflage edges.** It's just that clean Elliptic has little such camouflage.
+- [untested] Two of its five tuning-run seeds ran into the 500-epoch cap (best epochs 480
+  and 461). It may gain a little from a higher cap.
+
+### 1.6 Compared with Weber et al. 2019 (same train 1–34 / test 35–49)
+
+Weber's numbers are from their Table 1. Our precision and recall come from the saved
+test predictions.
+
+| Model | Precision | Recall | Illicit F1 | Source |
+|---|---|---|---|---|
+| Random forest (all features) | 0.956 | 0.670 | **0.788** | Weber |
+| Random forest (local features only) | 0.803 | 0.611 | 0.694 | Weber |
+| Skip-GCN | 0.812 | 0.623 | 0.705 | Weber |
+| MLP (all features) | 0.694 | 0.617 | 0.653 | Weber |
+| GCN | 0.812 | 0.512 | 0.628 | Weber |
+| GraphSAGE | 0.909 | 0.508 | 0.651 (reported 0.657) | ours |
+| GATv2 | 0.825 | 0.531 | 0.643 (reported 0.638) | ours |
+| MLP | 0.768 | 0.539 | 0.632 | ours |
+| CARE-GNN | 0.713 | 0.399 | 0.511 (reported 0.517) | ours |
+| GCN | 0.736 | 0.341 | 0.457 (reported 0.468) | ours |
+
+**How their setup differs from ours** (from the paper's text):
+
+| | Weber | Ours |
 |---|---|---|
-| Random forest | **0.788** | – |
-| Skip-GCN | 0.705 | – |
-| MLP | 0.653 | 0.632 |
-| GCN | 0.628 | **0.468** |
-| GraphSAGE | – | 0.657 |
-| GATv2 | – | 0.638 |
-| CARE-GNN | – | 0.517 |
+| Features | 166 (includes the time step) | 165 (time step left out), standardised |
+| MLP | 1 hidden layer of 50, 200 epochs, Adam lr 0.001 | tuned: 3 × 32, early stopping, lr 0.01 |
+| GCN | 2 layers, 100 dims, **1,000 epochs**, Adam lr 0.001, loss weights **0.3 / 0.7** (fraud about 2.3× licit) | 2 × 64, early-stopped (about 50–250 epochs), lr 0.01, fraud about **8×** licit |
+| Random forest | 50 trees, max_features 50 (scikit-learn) | not run |
+| Threshold | not stated (presumably 0.5 / argmax) | chosen on validation |
+| Graph direction, feature scaling | not stated | undirected, standardised |
 
-**On Elliptic we do not beat the published results.**
-- Our MLP and GNNs are on par with Weber's MLP and GCN.
-- Weber's random forest beats every GNN.
-- Our GCN is 0.16 below Weber's GCN. The reason is **unexplained so far**. We made the
-  graph undirected and standardised features; either could matter, but neither is tested.
+**What we can say with logic, not guesses:**
+- **On Elliptic we do not beat the best published results.** Our best GNN (GraphSAGE
+  0.657) is level with Weber's MLP (0.653) and below Skip-GCN (0.705) and the random
+  forest (0.788).
+- [cited + measured] In both papers, plain GCN is below the MLP: Weber 0.628 < 0.653, ours
+  0.468 < 0.632. Our edge-removal result explains why on our side: neighbour mixing hurts.
+- [reasoned] Skip-GCN feeds the raw features to the output past the GCN layer. It is the
+  same "keep the node's own signal separate" idea that makes our GraphSAGE work. Both
+  papers point the same way.
+- [measured vs cited] Our GraphSAGE has **higher precision than every Weber model except
+  the random forest** (0.909 vs ≤ 0.812), but lower recall (0.508 vs 0.62–0.67). The
+  random forest beats us on both.
+- [untested] **Why our GCN is 0.16 F1 below Weber's GCN.** Their recall is 0.512, ours
+  0.341. The setups differ in four concrete ways, each testable with one Kaggle run:
+  - class-weight ratio (8:1 vs 2.3:1);
+  - training length (early stopping vs 1,000 epochs at lr 0.001);
+  - feature standardisation;
+  - directed vs undirected edges.
 
-Weber also reports the collapse after step 43.
+  We have not run any of these, so we can't say which one matters.
+- [untested] **Why the random forest wins.** The common explanation is that trees handle
+  hand-crafted, unevenly scaled features well. We didn't run a forest, so for us this is
+  Weber's result, not our finding.
 
 ### 1.7 Caveats and open items
-- The GCN gap to Weber is not explained.
+- The GCN gap to Weber is not explained (see the four candidates above).
+- Why GraphSAGE beats the MLP even though it barely uses neighbours at test time is not
+  explained. The test is described in 1.5-B6.
 - CARE-GNN ran on different hardware, so its timings can't be compared. Two of its
-  tuning-final seeds hit the 500-epoch cap.
+  tuning-run seeds hit the 500-epoch cap.
 - The refit has no validation, so it reuses the epoch count and threshold from the
   steps 1–29 runs.
 - Training runs don't save per-node predictions. The Milestone 3 analysis retrains the
-  refit runs and saves them (`results/analysis/preds/`).
+  refit runs and saves them (`results/analysis/preds/`). Precision, recall and the
+  confusion matrix above come from those.
 
 ---
 
