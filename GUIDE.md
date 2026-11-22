@@ -148,6 +148,18 @@ chosen threshold**.
   they find each fraud case, this share of the cases they checked was fraud.
 - **No threshold needed.** Perfect = 1.0. **Random guessing = the fraud rate**
   (0.065 on Elliptic test).
+- **The random baseline depends on the data.** It equals the fraud rate of *the set being
+  scored*.
+  - Why: with random scores the list is shuffled, so at any point down the list the share
+    of fraud passed so far ≈ the overall fraud rate. Every precision in the average ≈ π,
+    so AUPRC ≈ π.
+  - Test-set baselines: Elliptic 1,083 / 16,670 = **0.065**, YelpChi 2,671 / 18,382 =
+    **0.145**, Amazon 329 / 3,456 = **0.095**. Elliptic's validation set (16.8% fraud) has
+    a baseline of 0.168.
+  - AUROC is different: its random baseline is always 0.5, whatever the fraud rate.
+  - So **raw AUPRC can't be compared across datasets**. Compare the lift, AUPRC ÷
+    baseline. GraphSAGE: Elliptic 0.692 / 0.065 ≈ 10.6×, YelpChi 0.720 / 0.145 ≈ 5.0×,
+    Amazon 0.896 / 0.095 ≈ 9.4×. The same applies to validation vs test on Elliptic.
 - GraphSAGE's 0.692 on Elliptic is about 10× random. The fraud after step 43 is ranked
   low, and that drags it down.
 
