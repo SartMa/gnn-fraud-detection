@@ -13,7 +13,7 @@ to the course instructor. This deck is the CARE-GNN part of the talk: what the m
 how we implemented it, how it performs, and how its hyperparameters and depth affect it.
 The other models (MLP, GCN, GraphSAGE, GATv2) appear only as points of comparison.
 
-**Length:** 20 main slides plus backup slides. Slides marked ★ form a short version of 11
+**Length:** 19 main slides plus backup slides. Slides marked ★ form a short version of 11
 slides (about 8 minutes) if time is tight.
 
 **Format:**
@@ -316,7 +316,7 @@ random guessing.
 - YelpChi is where camouflage hurts most: the features alone are weak (MLP 0.602) and only one relation, R-U-R, can be trusted. (Amazon's fraudsters have even fewer fraud neighbours, but there the features alone reach 0.879.) On YelpChi CARE-GNN more than doubles GCN (0.693 vs 0.319), beats GATv2 and the MLP, and is second only to GraphSAGE.
 - On Amazon and Elliptic it is below the MLP.
 
-Notes: Slides 13–14 explain the Amazon result: CARE's filter works, but how much neighbour
+Notes: Slide 13 explains the Amazon result: CARE's filter works, but how much neighbour
 information gets mixed into a node matters more than which neighbours are picked.
 
 ---
@@ -385,34 +385,11 @@ Notes: This is the most surprising result of our CARE-GNN study. Its filter does
 promises (slide 12), but on our data the accuracy gain comes from *how much* neighbour
 information is mixed into a node, not from *which* neighbours. That matches our other
 findings: GraphSAGE wins by keeping the node's own signal separate, and on Amazon less
-mixing helps (next slide).
+mixing helps: merging the three relations into one graph lifts CARE-GNN to 0.891.
 
 ---
 
-## 14. Other design choices: which relations, and how to handle class imbalance
-
-Same setup as slide 13: the tuned CARE-GNN with one change, test AUPRC, 5 seeds.
-
-| Variant | Elliptic | YelpChi | Amazon |
-|---|---|---|---|
-| **Full CARE-GNN** (separate relations, under-sampling) | 0.409 ± 0.054 | 0.693 ± 0.010 | 0.865 ± 0.005 |
-| One merged graph instead of separate relations | n/a | 0.638 ± 0.004 | **0.891 ± 0.002** |
-| Elliptic split into money-in / money-out relations | **0.476 ± 0.025** | n/a | n/a |
-| Class weights instead of under-sampling | 0.441 ± 0.041 | **0.705 ± 0.009** | 0.866 ± 0.004 |
-
-**Chart:** for each dataset, horizontal bars of the change from the full model (green = better, red = worse).
-
-**Takeaways:**
-1. **Separate relations help on YelpChi (+0.055) but hurt on Amazon (−0.026).** With three relations, about 1.1× the node's own signal is added as neighbour averages (the three thresholds sum to about 1.1); with one merged graph, about 0.35×. On Amazon the node's own features carry the signal, so less mixing wins (0.891, level with GATv2), the same lesson as slide 13.
-2. **Money direction helps on Elliptic (+0.067).** In 4 of 5 seeds the RL nearly switches off money-out (p ≈ 0.1) and keeps money-in at 0.5.
-3. **Under-sampling (the paper's choice) isn't needed.** Class weights, as our other models use, do as well or slightly better.
-
-Notes: The merged-graph variant also scores higher on validation for Amazon (0.897 vs
-0.885), so tuning the relation choice would have picked it.
-
----
-
-## 15. Hyperparameters (1/3): what mattered in CARE-GNN's 20-configuration search
+## 14. Hyperparameters (1/3): what mattered in CARE-GNN's 20-configuration search
 
 **Chart:** small multiples, one panel per hyperparameter, each with three lines (one per
 dataset). x = value tried, y = mean validation AUPRC of the runs that used it.
@@ -445,7 +422,7 @@ varied too. The next slide changes depth alone.
 
 ---
 
-## 16. ★ Hyperparameters (2/3): depth, with 1–2 layers enough and 8 layers hurting everywhere
+## 15. ★ Hyperparameters (2/3): depth, with 1–2 layers enough and 8 layers hurting everywhere
 
 **Experiment:** controlled depth sweep. Each dataset's tuned CARE-GNN is retrained with only
 the number of layers changed (1, 2, 3, 4, 8); everything else stays fixed. 3 seeds each.
@@ -508,12 +485,12 @@ Notes: This is the classic over-smoothing effect. As layers are stacked, every n
 representation becomes an average of a huge neighbourhood, and fraud and genuine nodes
 start to look alike. CARE's filter slows this down but does not stop it. GraphSAGE barely
 changes because it keeps the node's own embedding in a separate weight, which works like a
-skip connection. That is the same design point as slides 13–14: how much neighbour signal
+skip connection. That is the same design point as slide 13: how much neighbour signal
 is mixed into the node matters most.
 
 ---
 
-## 17. Hyperparameters (3/3): the similarity loss must be on, but its weight λ₁ hardly matters
+## 16. Hyperparameters (3/3): the similarity loss must be on, but its weight λ₁ hardly matters
 
 **Experiment:** controlled sweep of λ₁, the weight of the similarity ("Simi") loss. Each
 dataset's tuned CARE-GNN, only λ₁ changed, 3 seeds. At λ₁ = 0 the fraudness scorer is never
@@ -550,7 +527,7 @@ between 0.5 and 4 makes little difference.
 
 ---
 
-## 18. Cost: CARE-GNN is as cheap as GCN and GraphSAGE, and much cheaper than GATv2
+## 17. Cost: CARE-GNN is as cheap as GCN and GraphSAGE, and much cheaper than GATv2
 
 **Experiment:** every model's tuned configuration, timed on the same GPU (RTX 4070 Laptop),
 one model at a time. Median over 20 training epochs after warm-up.
@@ -594,7 +571,7 @@ laptop), so we re-timed everything on one GPU for this slide.
 
 ---
 
-## 19. Why our numbers beat the paper's: mostly feature scaling
+## 18. Why our numbers beat the paper's: mostly feature scaling
 
 **Chart:** horizontal "waterfall" bars of test AUROC (×100). One panel each for YelpChi and
 Amazon. Each row adds one change, going from the paper's setup to ours.
@@ -618,7 +595,7 @@ mini-batch training, the exact distance formula, self-loops in the authors' code
 
 ---
 
-## 20. ★ What we learned about CARE-GNN
+## 19. ★ What we learned about CARE-GNN
 
 **Six takeaways** (icons or numbered cards):
 
