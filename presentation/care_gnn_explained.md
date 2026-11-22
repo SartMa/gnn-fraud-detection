@@ -46,7 +46,7 @@ Every number comes from our result files in `results/`. The slide brief
   |---|---|---|
   | 0.539 | 0.693 | 0.865 |
 
-  - On **YelpChi**, where the camouflage is worst, CARE-GNN is second best (after GraphSAGE).
+  - On **YelpChi**, where camouflage hurts most (Section 2.5), CARE-GNN is second best (after GraphSAGE).
     It also has the best AUROC of all five models (0.916).
   - On **Elliptic and Amazon**, it is below even the MLP, which ignores the graph completely.
 - **The biggest finding.**
@@ -148,6 +148,35 @@ types. Elliptic has only one kind of edge, but we can split it by the direction 
   by millions of camouflaged R-S-R edges.
 - A better model would **treat each relation separately and learn how much to trust each
   one**. That is CARE-GNN's design.
+
+### 2.5 Which dataset is "most camouflaged"? It depends on what you measure
+
+| | Elliptic | YelpChi | Amazon |
+|---|---|---|---|
+| Fraud node: share of fraud neighbours | 54.1% | 18.4% | **8.6%** (most camouflaged) |
+| Features alone (MLP, test AUPRC) | 0.606 | **0.602** (weakest) | 0.879 |
+| Loss from blind averaging (GCN minus MLP) | −0.083 | **−0.283** (biggest) | −0.269 |
+| Is there one trustworthy edge type? | – | **yes:** R-U-R, 90.9% fraud neighbours | no: 6–18% for all three |
+
+- **Counting neighbours, Amazon is the most camouflaged.** 91% of a fraudster's neighbours
+  are honest, against 82% on YelpChi.
+- **On Amazon, though, the camouflage barely matters.**
+  - The features alone already reach 0.879.
+  - So the best strategy there is to rely on the node's own features and mostly ignore the
+    neighbours.
+- **On YelpChi the camouflage hurts most.**
+  - The features alone are weak (0.602), so a model has to use the graph, yet most edges are
+    camouflage. Blind averaging loses the most here (GCN 0.319).
+  - The one trustworthy edge type, R-U-R, is only about 2 of a review's 167 neighbours. In a
+    merged graph it gets drowned.
+- **This is exactly the situation CARE-GNN is built for:** treat the edge types separately
+  and learn which ones to trust.
+  - That is why CARE-GNN does best on YelpChi.
+  - It is also why keeping the relations separate helps there (+0.055) but hurts on Amazon
+    (−0.026; Section 6.4).
+
+So when this file says CARE-GNN helps most "where camouflage hurts most", it means YelpChi:
+weak features, mostly camouflaged edges, and one trustworthy edge type.
 
 ---
 
@@ -349,11 +378,69 @@ new h_v = ReLU( W · [ h_v  +  p_1 · mean(kept neighbours in relation 1)
   - Random guessing gives AUPRC equal to the test fraud share: Elliptic 0.065, YelpChi
     0.145, Amazon 0.095.
   - We also report **fraud-class F1**, with the cut-off chosen on validation, and **AUROC**.
+    Section 4.5 explains how AUPRC and AUROC differ.
 - **Early stopping.** Training stops when validation AUPRC has not improved for 50 epochs,
   with at most 500 epochs.
 - **Test data is never used to make a choice.** It is only used for the final score.
 
-### 4.5 Two kinds of hyperparameter experiments
+### 4.5 AUPRC vs AUROC, in our fraud setting
+
+**The suspect list.** Every model gives each test node a fraud score. Sort the nodes from
+most to least suspicious and picture an investigator checking them from the top. Three
+things can be counted along the way:
+
+| Term | Question | Fraud meaning |
+|---|---|---|
+| **Precision** | of the cases checked so far, how many were really fraud? | wasted investigation effort |
+| **Recall** (true positive rate) | of all fraudsters, how many have been found so far? | fraud caught |
+| **False positive rate** | of all honest users, how many have been wrongly flagged so far? | honest users bothered |
+
+**The two metrics:**
+- **AUROC** (what the CARE-GNN paper calls "AUC") is the area under recall vs false positive
+  rate.
+  - Meaning: pick one random fraudster and one random honest user. AUROC is how often the
+    fraudster gets the higher score.
+  - 0.5 is a coin toss and 1.0 is perfect.
+- **AUPRC** is the area under precision vs recall.
+  - Meaning: every time the investigator finds a fraudster, note the precision at that
+    moment. AUPRC is the average of those precisions.
+  - 1.0 is perfect. Random guessing gives the test fraud share: 0.065 Elliptic, 0.145
+    YelpChi, 0.095 Amazon.
+
+**A tiny example.** A list of 6 nodes, in score order: F F G F G G (F = fraud, G = genuine).
+- **AUPRC:** fraudsters are found at positions 1, 2 and 4, where precision is 1/1, 2/2 and
+  3/4. AUPRC = (1 + 1 + 0.75) / 3 = 0.917.
+- **AUROC:** there are 3 × 3 = 9 fraud–genuine pairs, and in 8 of them the fraudster is
+  ranked higher. AUROC = 8/9 = 0.889.
+
+**Why they disagree when fraud is rare.**
+- False positive rate = false alarms ÷ **all honest users**. Honest users are about 90% of
+  our data, so false alarms look cheap.
+- Precision = real frauds ÷ **cases checked**. Every false alarm counts.
+- So **AUROC hardly notices false alarms at the top of the list, and AUPRC punishes them.**
+
+**A real example: Amazon, seed 0.** The test set has 3,456 accounts: 329 fraud and 3,127
+genuine.
+
+| Top 100 suspects | Fraud | Genuine (false alarms) | False alarms ÷ 3,127 honest | AUROC | AUPRC |
+|---|---|---|---|---|---|
+| GraphSAGE | 97 | 3 | 0.10% | 0.972 | 0.893 |
+| CARE-GNN | 93 | 7 | 0.22% | 0.966 | 0.864 |
+
+The AUPRC gap (0.029) is about 5× the AUROC gap (0.006). Most of it comes from those few
+false alarms at the top, where an investigator looks first.
+
+**Which one matters for fraud?**
+- A fraud team only checks the **top of the list**. AUPRC focuses there, so it is our main
+  metric.
+- AUROC measures the whole list, including the deep end nobody checks. We report it because
+  the CARE-GNN paper and most papers we compare against use it.
+- **Two reading rules:**
+  - never compare an AUPRC number with an AUROC number, because their random baselines
+    differ;
+  - compare AUPRC across datasets only against each dataset's random baseline.
+
+### 4.6 Two kinds of hyperparameter experiments
 
 These two are easy to mix up:
 
@@ -364,7 +451,7 @@ These two are easy to mix up:
 | Weakness | many knobs change at once, so it cannot cleanly say what one knob does | does not search for a better setting |
 | What we swept | – | depth (1, 2, 3, 4, 8 layers), **for all five models**; λ₁ (0, 0.5, 1, 2, 4) for CARE-GNN |
 
-### 4.6 Every CARE-GNN experiment we ran
+### 4.7 Every CARE-GNN experiment we ran
 
 | Experiment | Question it answers | Result file |
 |---|---|---|
@@ -376,6 +463,7 @@ These two are easy to mix up:
 | λ₁ sweep | how much does the Simi loss weight matter? | `sweep_lambda_*.jsonl` |
 | Cost benchmark (all five models, one GPU) | how fast and how big is it? | `bench.jsonl` |
 | Paper reproduction | is our implementation faithful? | `care_paper.jsonl` |
+| Ranking analysis (seed 0; CARE-GNN, GraphSAGE, MLP) | why is CARE-GNN's AUPRC lower than its AUROC suggests? | `care_ranking.json` |
 
 ---
 
@@ -398,7 +486,8 @@ CARE-GNN's other metrics:
 | Amazon | 0.808 | 0.966 |
 
 **What this means:**
-- **YelpChi** has the worst camouflage, and that is where CARE-GNN shines:
+- **YelpChi** is where camouflage hurts most (weak features, one trustworthy edge type;
+  Section 2.5), and that is where CARE-GNN shines:
   - it more than doubles GCN (0.693 vs 0.319);
   - it beats GATv2 and the MLP;
   - it is second only to GraphSAGE.
@@ -406,10 +495,11 @@ CARE-GNN's other metrics:
   - On Amazon the node's own features are already very strong (MLP 0.879). Mixing in
     neighbours, even filtered ones, waters them down (Sections 6.3–6.4).
 - **Best AUROC but only second on AUPRC (YelpChi)?** The two metrics measure different
-  things.
+  things (Section 4.5).
   - AUROC measures how well the model ranks fraud above genuine **over the whole list**.
   - AUPRC focuses on the **top of the list**, where the model is most confident.
-  - When fraud is rare, AUPRC is the stricter test.
+  - CARE-GNN orders the bottom of the list better than GraphSAGE but puts more false alarms
+    at the top. Section 6.11 shows why.
 - **Why Elliptic has two CARE-GNN numbers.**
   - **0.539** is the refit (trained on steps 1–29 and then retrained on 1–34). It is the
     number for the main table.
@@ -748,6 +838,132 @@ is 0.03 or less for steps 43–49, as the Elliptic paper (Weber et al. 2019) als
 - That is why CARE-GNN's Elliptic result has the biggest spread (± 0.069), and why Elliptic
   numbers in the depth and λ₁ sweeps jump around.
 
+### 6.11 Why CARE-GNN's AUPRC lags behind its AUROC
+
+**The puzzle.**
+- On YelpChi, CARE-GNN has the best AUROC of all five models (0.916) but only the
+  second-best AUPRC (0.693, against GraphSAGE's 0.720).
+- On Amazon its AUROC is close to GraphSAGE's (0.966 vs 0.970), but its AUPRC is clearly
+  lower (0.865 vs 0.896).
+
+**What we did.**
+- We retrained seed 0 of the tuned CARE-GNN, GraphSAGE and MLP, plus two CARE-GNN variants:
+  class weights instead of under-sampling, and one merged graph.
+- For each model we looked at the test-set suspect list: how clean is the top, and how clean
+  is the bottom?
+- Script: `scripts/care_ranking.py`; output: `results/care_ranking.json`.
+- This is one seed, so small differences should not be over-read.
+
+**Step 1: where on the list does CARE-GNN lose?**
+
+YelpChi has 18,382 test reviews, of which 2,671 are fraud:
+
+| Share of real fraud among the top … suspects | 100 | 250 | 500 | 1,000 | 2,671 (= number of frauds) |
+|---|---|---|---|---|---|
+| GraphSAGE | 99% | 98.8% | 96.0% | 87.9% | 64.8% |
+| CARE-GNN | 97% | 94.4% | 89.4% | 82.4% | 64.8% |
+
+| Honest reviews wrongly flagged before catching … | 90% of frauds | 95% of frauds |
+|---|---|---|
+| GraphSAGE | 26.4% | 40.7% |
+| CARE-GNN | **23.2%** | **33.4%** |
+
+- **Top of the list: CARE-GNN has more false alarms.** Its top 250 holds 14 honest reviews;
+  GraphSAGE's holds 3.
+- **By position 2,671 the two are level** (64.8% each).
+- **Bottom of the list: CARE-GNN is better.** To catch 95% of frauds it wrongly flags 33.4%
+  of honest reviews, against GraphSAGE's 40.7%. It is better at finding the hidden,
+  hard-to-spot frauds.
+
+Amazon has 3,456 test accounts, of which 329 are fraud:
+
+| Share of real fraud among the top … suspects | 100 | 250 | 329 (= number of frauds) |
+|---|---|---|---|
+| GraphSAGE | 97% | 94.8% | 81.8% |
+| CARE-GNN | 93% | 91.6% | 81.5% |
+
+- **The top of the list looks the same as on YelpChi:** 7 honest accounts in CARE-GNN's top
+  100, against 3 for GraphSAGE.
+- **But on Amazon CARE-GNN has no advantage at the bottom**, which is why its AUROC is also
+  slightly lower there.
+
+**Step 2: why this gives "high AUROC, lower AUPRC".**
+- AUPRC is decided mostly by the top of the list (Section 4.5), where CARE-GNN loses.
+- AUROC counts every fraud–honest pair equally, and most pairs involve the lower part of the
+  list. On YelpChi, CARE-GNN's better bottom wins it the best AUROC.
+
+**Step 3: who are the false alarms at the top? An "echo chamber".**
+
+We compared the honest reviews in CARE-GNN's YelpChi top 250 with a typical honest review:
+
+| YelpChi, honest reviews | Own fraud score (layer 1, −1 to +1) | R-S-R neighbours that are fraud: all → kept (layer 3) | R-T-R neighbours that are fraud: all → kept (layer 3) |
+|---|---|---|---|
+| Typical honest review (all 15,711) | −0.28 | 13.3% → 7.8% | 14.1% → 7.7% |
+| Honest reviews in CARE-GNN's top 250 (14) | 0.43 | 45.6% → **76.8%** | 31.5% → **70.6%** |
+
+The other models rank those same 14 reviews far lower:
+
+| Model | Median position of the 14 reviews |
+|---|---|
+| CARE-GNN | 176 |
+| GraphSAGE | 1,029 |
+| MLP | 2,936 |
+
+None of the 14 is in GraphSAGE's top 250.
+
+**What is happening, step by step:**
+1. **They live in fraud-heavy neighbourhoods.** These are honest reviews where almost half
+   of the same-product-same-rating neighbours are fraud, for example honest reviews of a
+   product hit by a spam campaign. None has a "same user" neighbour that could vouch for it.
+2. **Their own score is already a bit suspicious:** 0.43, against −0.28 for a typical honest
+   review.
+3. **The filter keeps the suspicious neighbours.** CARE-GNN keeps the neighbours whose score
+   is closest to the node's own. Because the node already looks a bit suspicious, it keeps
+   the suspicious neighbours, and the fraud share rises from 46% to 77%.
+4. **Those neighbours are mixed in strongly.** They are averaged in at about 1.1× the weight
+   of the node's own features (Section 6.4). That pushes the node further towards "fraud",
+   right into the top of the list.
+
+**So the filter agrees with each node's first impression.**
+- **For most nodes that works well.** Typical honest reviews end up with fewer fraud
+  neighbours (13% → 8%), and caught frauds with more (21% → 51% for R-S-R). That is why the
+  bulk of the list is well ordered and AUROC is high.
+- **For the few honest nodes whose first impression is wrong**, the filter reinforces the
+  mistake and makes them look confidently fraudulent.
+- **Amazon shows the same thing.** The honest accounts in CARE-GNN's top 100 score 0.81,
+  against −0.64 for a typical honest account. Their same-product fraud neighbours rise from
+  20.5% to 50.0% after filtering, while for a typical honest account they fall from 12.5% to
+  1.4%.
+
+**Step 4: what does and does not fix it.**
+
+| Variant | YelpChi: honest in top 250 | YelpChi AUPRC | Amazon: honest in top 100 | Amazon AUPRC |
+|---|---|---|---|---|
+| CARE-GNN | 14 | 0.698 | 7 | 0.864 |
+| CARE-GNN with class weights instead of under-sampling | 15 | 0.701 | 6 | 0.863 |
+| CARE-GNN on one merged graph (less neighbour mixing) | 13 | 0.635 | **2** | **0.890** |
+| GraphSAGE (node's own features kept separate) | **3** | **0.720** | 3 | 0.893 |
+
+- **Under-sampling is not the cause.** Class weights give the same false alarms.
+- **Less neighbour mixing fixes it on Amazon:** 7 → 2 false alarms in the top 100, and AUPRC
+  0.864 → 0.890. On YelpChi merging does not help, because it also loses the trustworthy
+  R-U-R edge type (AUPRC 0.635).
+- **GraphSAGE avoids the problem** because it keeps the node's own features in a separate
+  weight, so a noisy neighbourhood cannot overrule the node's own evidence.
+
+**In one sentence:** CARE-GNN's filter keeps the neighbours that agree with a node's first
+impression and then mixes them in strongly. This sorts the bulk of the list well (high
+AUROC), but it turns a few honest nodes in fraud-heavy neighbourhoods into confident false
+alarms at the very top (lower AUPRC).
+
+**Notes:**
+- **Elliptic was not part of this analysis.** Its low AUPRC is mostly the time shift
+  (Section 6.10).
+- **These are single retrained runs, so they differ slightly from the 5-seed means**, for
+  example CARE-GNN on YelpChi gives 0.698 here against the 0.693 mean.
+- **GPU training is not bit-identical.** Two retrains of GraphSAGE on Amazon gave 0.886 and
+  0.893, with 2 and 3 false alarms in the top 100. CARE-GNN had 7 both times.
+
 ---
 
 ## 7. What we learned
@@ -757,7 +973,8 @@ is 0.03 or less for steps 43–49, as the Elliptic paper (Weber et al. 2019) als
 2. **But accuracy comes mainly from how much neighbour information is mixed in.**
    - Halving the neighbour weight alone is worth +0.109 AUPRC on YelpChi.
    - Filtering and RL add only +0.007 on top of that.
-3. **It helps most where camouflage is worst.** On YelpChi it has the best AUROC of all
+3. **It helps most where camouflage hurts most** (weak features, one trustworthy edge
+   type). On YelpChi it has the best AUROC of all
    models (0.916) and more than doubles GCN's AUPRC (0.693 vs 0.319).
 4. **Its weak spot is the aggregation.**
    - The node and its neighbours share one weight matrix, so neighbours water down the
@@ -770,6 +987,11 @@ is 0.03 or less for steps 43–49, as the Elliptic paper (Weber et al. 2019) als
    - λ₁ must be above 0, but its exact value barely matters.
 6. **It is faithful to the paper.** With the paper's preprocessing we are within 3–5 AUROC
    points of its results. Standardised features explain our higher scores.
+7. **The filter is an echo chamber.** It keeps the neighbours that agree with a node's first
+   impression.
+   - That orders the bulk of the list well, giving the best AUROC on YelpChi.
+   - But it turns a few honest nodes in fraud-heavy neighbourhoods into confident false
+     alarms at the top, which costs AUPRC (Section 6.11).
 
 **The thread that connects everything:** across the ablation, the merged-graph test, the depth
 sweep and the GraphSAGE comparison, the same lesson keeps coming back. **How much neighbour
@@ -821,6 +1043,15 @@ on whether the average distance to kept neighbours went up. There is no policy n
 On YelpChi the graph clearly helps: GraphSAGE 0.720 and CARE-GNN 0.693, against the MLP's
 0.602. On Amazon the graph adds little; the features do most of the work.
 
+**Isn't Amazon more camouflaged than YelpChi?**
+- Yes, if you count neighbours: 8.6% of an Amazon fraudster's neighbours are fraud,
+  against 18.4% on YelpChi.
+- But on Amazon the features alone almost solve the task (MLP 0.879), so the camouflage
+  barely matters.
+- On YelpChi the features are weak (0.602), so the graph is needed, and only one edge type
+  (R-U-R) can be trusted. That is where camouflage hurts most and where CARE-GNN's
+  per-relation filtering pays off (Section 2.5).
+
 **Why are your scores so much higher than the paper's?**
 - Mostly feature scaling: we standardise, and the paper row-normalises.
 - With the paper's preprocessing we land within 3–5 AUROC points of the paper (Section 6.9).
@@ -830,6 +1061,15 @@ On YelpChi the graph clearly helps: GraphSAGE 0.720 and CARE-GNN 0.693, against 
   once.
 - Our two controls separate the two effects. They show that the weight does most of the work
   (Section 6.3).
+
+**Why does CARE-GNN have the best AUROC on YelpChi but not the best AUPRC?**
+- It orders the bottom of the list better than GraphSAGE: it flags fewer honest reviews
+  while catching the last, hidden frauds.
+- But it puts more honest reviews at the very top: 14 in its top 250, against 3 for
+  GraphSAGE.
+- Those are honest reviews in fraud-heavy neighbourhoods. The filter keeps their suspicious
+  neighbours because the node already looks a bit suspicious, then mixes them in strongly.
+- AUROC rewards the good bottom; AUPRC punishes the bad top (Section 6.11).
 
 **Why AUPRC and not accuracy?**
 - Fraud is only 6–15% of nodes, so always answering "genuine" scores about 90% accuracy.
@@ -889,6 +1129,7 @@ On YelpChi the graph clearly helps: GraphSAGE 0.720 and CARE-GNN 0.693, against 
 | Training and evaluation | [gnnfraud/engine.py](../gnnfraud/engine.py) |
 | Commands (tune, final, refit, care-filter, care-paper) | [gnnfraud/cli.py](../gnnfraud/cli.py) |
 | Cost benchmark | [gnnfraud/bench.py](../gnnfraud/bench.py) |
+| Ranking analysis (Section 6.11) | [scripts/care_ranking.py](../scripts/care_ranking.py) → `results/care_ranking.json` |
 | All results (one JSON line per run) | [results/](../results/) |
 | Full write-up with every table | [README.md](../README.md), sections "CARE-GNN" and "Hyperparameters, depth and cost" |
 | Slide brief for Claude Design | [care_gnn_slides.md](care_gnn_slides.md) |

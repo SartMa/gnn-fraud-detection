@@ -313,7 +313,7 @@ random guessing.
 | Amazon | 0.808 | 0.966 |
 
 **Takeaways:**
-- YelpChi has the strongest camouflage. There CARE-GNN more than doubles GCN (0.693 vs 0.319), beats GATv2 and the MLP, and is second only to GraphSAGE.
+- YelpChi is where camouflage hurts most: the features alone are weak (MLP 0.602) and only one relation, R-U-R, can be trusted. (Amazon's fraudsters have even fewer fraud neighbours, but there the features alone reach 0.879.) On YelpChi CARE-GNN more than doubles GCN (0.693 vs 0.319), beats GATv2 and the MLP, and is second only to GraphSAGE.
 - On Amazon and Elliptic it is below the MLP.
 
 Notes: Slides 14–15 explain the Amazon result: CARE's filter works, but how much neighbour
@@ -647,7 +647,7 @@ mini-batch training, the exact distance formula, self-loops in the authors' code
 
 1. **The filter does what it claims, mechanically.** It doubles the share of fraud neighbours that a fraudster keeps (YelpChi 18% → 38%).
 2. **But accuracy comes mainly from how much neighbour information is mixed in.** Halving the neighbour weight alone is worth +0.109 AUPRC on YelpChi. Filtering and RL add only +0.007 on top of that.
-3. **It helps most where camouflage is worst.** It has the best AUROC of all models on YelpChi (0.916) and more than doubles GCN's AUPRC there (0.693 vs 0.319).
+3. **It helps most where camouflage hurts most:** weak features and only one trustworthy relation (YelpChi). It has the best AUROC of all models on YelpChi (0.916) and more than doubles GCN's AUPRC there (0.693 vs 0.319).
 4. **Its weak spot is the aggregation.** The node and its neighbours share one weight matrix, so neighbours dilute the node's own signal. On Amazon the MLP (0.879) and GraphSAGE (0.896) beat it, while merging the relations (less mixing) lifts it to 0.891.
 5. **Keep it shallow, and keep the similarity loss on.**
    - 1–2 layers are enough; 8 layers cost up to 0.185 AUPRC (Amazon).

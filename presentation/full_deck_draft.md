@@ -310,7 +310,7 @@ Four numbered takeaway cards. Each has a short headline and one line of evidence
 
 1. **Blind averaging hurts.** GCN is below the no-graph MLP on all three datasets (YelpChi 0.319 vs 0.602). Averaging all neighbours pulls fraudsters toward "honest".
 2. **Protect the node's own signal.** GraphSAGE keeps the node's own features separate from the neighbour average and is best on every dataset.
-3. **Filtering neighbours helps most where camouflage is strongest.** CARE-GNN has the best AUROC on YelpChi (0.916) and is second on AUPRC (0.693), far above GCN (0.319). On Amazon and Elliptic it is below the MLP.
+3. **Filtering neighbours helps most where camouflage hurts most:** weak features and only one trustworthy relation (YelpChi). CARE-GNN has the best AUROC on YelpChi (0.916) and is second on AUPRC (0.693), far above GCN (0.319). On Amazon and Elliptic it is below the MLP.
 4. **Sometimes features are enough.** On Amazon, the MLP alone reaches 0.879 AUPRC; the best GNN adds only 0.017.
 
 Notes: Lesson 3 is the subtle one. CARE-GNN's filter works, as we show next, but it then
