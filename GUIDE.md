@@ -198,6 +198,74 @@ predictions are not saved by the training runs. The Milestone 3 analysis does sa
 Elliptic test-node predictions for every model and seed (`results/analysis/preds/*.npz`),
 so precision, recall and confusion matrices can be computed from those for Elliptic.
 
+### Why F1 needs a threshold
+
+- The model never says "fraud" or "not fraud". It outputs a **probability** per node,
+  for example 0.83.
+- F1 counts **decisions**: flagged or not flagged. To turn a probability into a decision
+  you need a cut-off, the threshold. "Flag if score ≥ threshold."
+- Different thresholds give different F1 from the *same* model. Toy example, 6 nodes:
+
+  | Node | A | B | C | D | E | F |
+  |---|---|---|---|---|---|---|
+  | Score | 0.95 | 0.90 | 0.80 | 0.60 | 0.55 | 0.20 |
+  | Truth | fraud | fraud | licit | fraud | licit | licit |
+
+  | Threshold | Flagged | Precision | Recall | F1 |
+  |---|---|---|---|---|
+  | 0.92 | A | 1/1 = 1.00 | 1/3 = 0.33 | 0.50 |
+  | 0.70 | A, B, C | 2/3 = 0.67 | 2/3 = 0.67 | 0.67 |
+  | 0.58 | A, B, C, D | 3/4 = 0.75 | 3/3 = 1.00 | **0.86** |
+  | 0.50 | A–E | 3/5 = 0.60 | 1.00 | 0.75 |
+
+  A lower threshold catches more fraud (recall ↑) but raises more false alarms
+  (precision ↓). F1 peaks somewhere in between.
+- **AUPRC and AUROC don't need a threshold.** They score the *ranking* of all nodes and
+  so cover every possible threshold at once. That's why AUPRC is our primary metric.
+- **We pick the threshold on validation, never on test.** We try every cut-off on
+  validation, keep the one with the highest fraud F1, and apply it unchanged to test.
+  Picking it on test would be cheating: it would tune the answer to the exam.
+- **Why not just use 0.5?** Our scores are shifted upward by the class weights (next
+  section), so 0.5 flags too much. MLP on Elliptic: fraud F1 0.438 at 0.5, 0.632 at its
+  validation-chosen threshold (≈ 0.90).
+
+### What the class-weighted loss does
+
+- **Cross-entropy loss** for one node = `−log(probability the model gave to the true class)`.
+  It is small when the model is confident and right, and large when it is confident and
+  wrong.
+  - A fraud node scored 0.3 fraud: loss = −log 0.3 = 1.20.
+  - A licit node scored 0.7 licit: loss = −log 0.7 = 0.36.
+- Training minimises the **sum** of these over all training nodes.
+- **The problem without weights:** Elliptic training has 23,510 licit and only 2,871 fraud
+  nodes (89% vs 11%). Licit nodes dominate the sum. The cheapest way to lower it is to
+  lean towards "licit" for everything. "Always licit" is already 89% accurate and catches
+  zero fraud.
+- **The fix:** multiply each node's loss by a class weight.
+  - fraud weight = `0.5 / π` = 0.5 / 0.109 = **4.59**
+  - licit weight = `0.5 / (1 − π)` = 0.5 / 0.891 = **0.56**
+
+  So one fraud mistake costs about **8×** a licit mistake.
+- **Why these numbers:** they make each class count **equally** in total.
+
+  | Class | Nodes × weight | Total |
+  |---|---|---|
+  | fraud | 2,871 × 4.59 | ≈ 13,190 |
+  | licit | 23,510 × 0.56 | ≈ 13,190 |
+
+  To the loss, the training set "looks" 50/50.
+- **Side effect: inflated scores, hence thresholds of about 0.9** [reasoned].
+  - The model learns probabilities for a pretend 50/50 world, but the real world is about
+    11% fraud.
+  - Converting back divides the odds by about 8. A weighted score of 0.90 (odds 9 : 1)
+    corresponds to roughly 9/8 ≈ 1.1 : 1, i.e. about **0.53 real probability**.
+  - So a threshold of about 0.9 on our scores ≈ about 0.5 on a "real" scale. This
+    assumes the scores are well calibrated, so treat it as an approximation.
+- **CARE-GNN gets the same "50/50" effect a different way (under-sampling).** Each epoch
+  it trains on all 2,871 fraud nodes plus 2,871 randomly drawn licit ones and ignores the
+  rest, with no weights. The ablation found class weights slightly better for it on
+  Elliptic (0.441 vs 0.409).
+
 ### Config terms, explained
 
 What a GNN layer does: every node holds a vector of numbers. At the start this is its
