@@ -535,7 +535,7 @@ measured the share of its neighbours that are also fraud, two ways:
 - **Genuine nodes:** the share of genuine neighbours goes from 86–99.8% before filtering to
   92–99.8% after.
 
-### 6.2 What thresholds did the RL learn? Sensible ones.
+### 6.2 What thresholds did the RL learn? Sensible on average, but layer 1 never moves
 
 Learned `p` (share of neighbours kept), mean of 5 seeds, starting from 0.5:
 
@@ -547,12 +547,85 @@ Learned `p` (share of neighbours kept), mean of 5 seeds, starting from 0.5:
 | Amazon layer 1 | U-P-U 0.38 | U-S-U 0.32 | U-V-U 0.44 |
 | Elliptic layers 1 / 2 | merged graph 0.38 / 0.35 | | |
 
+**Why YelpChi's layer 1 is exactly 0.50: the RL never moved.**
+
+In all 5 seeds and all 3 relations, layer 1 did the same thing (seed 0, R-U-R shown):
+
+```
+epoch:  1    2    3    4    5    6    7    8    9    10   11   12 ... 500
+p:      0.50 0.52 0.50 0.52 0.50 0.52 0.50 0.52 0.50 0.52 0.50 0.50 ... 0.50  (frozen)
+```
+
+The RL mostly reacts to its own previous move, like a ping-pong:
+- **If `p` goes up,** each node keeps a few extra neighbours. The extra ones are always the
+  farthest of the kept set, because they were next in line. So the average distance G goes
+  up, the reward is −1, and `p` goes down.
+- **If `p` goes down,** the farthest kept neighbours are dropped. G goes down, the reward is
+  +1, and `p` goes up.
+- **After 10 epochs** the rewards read +1, −1, +1, −1, … and add up to 0. The stopping rule
+  (Section 3.4) reads that as "converged" and freezes `p` at epoch 11, the earliest possible
+  moment. Training then runs for 300–500 more epochs with layer 1 stuck at the starting
+  value of 0.50.
+
+The ping-pong only breaks when the fraud scores themselves change a lot from one epoch to
+the next. The deeper the layer, the more that happens:
+- **Layer 1:** its scorer reads the raw features, and YelpChi uses a small learning rate
+  (0.001). Its scores barely move in the first 10 epochs.
+- **Deeper layers:** their scorers read the output of the layers before them, which changes
+  a lot while the network learns.
+  - As the model learns, fraud scores move towards +1 and honest scores towards −1, so a
+    fraud node drifts further from its mostly honest neighbours.
+  - G then rises every epoch even while `p` falls, so `p` keeps going down until the scores
+    settle.
+- **Amazon fits this pattern.** It uses a 5× larger learning rate (0.005), and its layer-1
+  thresholds did move. That is consistent with this explanation, though we have not proven
+  it is the only cause.
+
+| YelpChi | Thresholds frozen at epoch 11 | Mean learned `p` (R-U-R / R-T-R / R-S-R) |
+|---|---|---|
+| Layer 1 | 15 of 15 | 0.50 / 0.50 / 0.50 |
+| Layer 2 | 10 of 15 | 0.47 / 0.42 / 0.40 |
+| Layer 3 | 1 of 15 | 0.34 / 0.28 / 0.30 |
+
+**Does the RL really find the useful relation (R-U-R)? Partly.** Layer 3, per seed:
+
+| Seed | R-U-R | R-T-R | R-S-R |
+|---|---|---|---|
+| 0 | **0.34** | 0.28 | 0.28 |
+| 1 | 0.26 | 0.28 | 0.28 |
+| 2 | 0.28 | 0.30 | 0.32 |
+| 3 | **0.34** | 0.28 | 0.30 |
+| 4 | **0.50** (frozen at epoch 11) | 0.28 | 0.30 |
+
+- **R-U-R is highest in only 3 of 5 seeds.** The mean (0.34) is pulled up by seed 4, where
+  R-U-R froze at 0.50.
+- **At layer 2, R-U-R is never below the other two**, but mostly because it froze at 0.50
+  while they drifted down.
+- **Why R-U-R tends to stay higher:**
+  - A fraud review's "same user" neighbours are mostly fraud too (91%). As the model learns,
+    both scores move to +1 together, so their distance does not grow, and nothing pushes
+    `p` down.
+  - R-T-R and R-S-R neighbours are mostly honest, so the distance grows and `p` gets pushed
+    down.
+  - So the RL responds to the right signal, but crudely. It does not "decide" R-U-R is
+    useful; R-U-R simply does not trigger the downward push.
+- **For R-U-R, `p` hardly changes which neighbours are kept.** A review has about 2 "same
+  user" neighbours, and with 1 or 2 neighbours any `p` from 0.26 to 0.50 keeps exactly one.
+  So for R-U-R, `p` mostly acts as the weight on that neighbour, not as a filter.
+
 **What it means:**
-- **The RL found the useful relation.** On YelpChi it always keeps the most neighbours from
-  R-U-R and filters the camouflaged R-T-R and R-S-R hardest. Nobody told it which relation
-  is useful; it worked this out from the distances alone.
-- **Deeper layers filter harder:** R-U-R goes 0.50 → 0.47 → 0.34.
-- **It settles quickly.** Most thresholds stop moving within 11–25 epochs.
+- **Layer 1 on YelpChi was never tuned by the RL.** 0.50 is the starting value, frozen by
+  the stopping rule.
+- **In deeper layers the RL lowered all three relations**, and the camouflaged ones a bit
+  more on average.
+- **"Deeper layers filter harder"** really means the deeper layers are the only ones where
+  the RL got to move.
+- **Thresholds settle within 11–25 epochs.**
+- **In practice the exact values matter little.** The RL adds only +0.014 over a fixed 50%
+  on YelpChi (Section 6.3).
+- **This comes from the paper's own rule** (Eq. 5–7), which we implemented as written. The
+  authors' code skips the stopping rule, so there `p` would keep bouncing around its
+  starting value instead of freezing.
 
 ### 6.3 Ablation: which part of CARE-GNN actually helps? (our most important result)
 

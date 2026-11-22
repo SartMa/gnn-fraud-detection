@@ -345,7 +345,7 @@ For genuine nodes, the share of genuine neighbours rises from 86–99.8% before 
 
 ---
 
-## 13. The thresholds CARE-GNN learned make sense
+## 13. The learned thresholds: sensible on average, but layer 1 never moves
 
 **Chart:** heatmap. Rows are layers × datasets, columns are relations; cell value is the learned
 p, mean of 5 seeds, starting from 0.5. Lighter colour = keeps more neighbours.
@@ -359,12 +359,17 @@ p, mean of 5 seeds, starting from 0.5. Lighter colour = keeps more neighbours.
 | Elliptic layers 1 / 2 | merged 0.38 / 0.35 | | |
 
 **Takeaways:**
-- On YelpChi the RL always keeps the most neighbours from R-U-R, the informative "same user" relation, and filters the camouflaged R-T-R / R-S-R hardest.
-- Filtering gets stricter in deeper layers (0.50 → 0.47 → 0.34 for R-U-R).
-- Most thresholds stop moving within 11–25 epochs.
+- **YelpChi layer 1 never moves.** In all 5 seeds, p bounces 0.50 ↔ 0.52 for 10 epochs and the stopping rule freezes it at 0.50 at epoch 11. Raising p adds farther neighbours, which raises the distance the RL measures, so the RL mostly reacts to its own last move.
+- **Deeper layers do move.** Their inputs change fast while the network learns, so the distances grow and p is pushed down: 1 of 15 layer-3 thresholds froze at epoch 11, against 15 of 15 in layer 1.
+- **R-U-R is kept at the highest share on average, but not in every seed.** At layer 3 it is highest in 3 of 5 seeds. Its fraud neighbours do not drift away as the model learns, so nothing pushes its p down.
+- Thresholds settle within 11–25 epochs.
 
-Notes: Nobody told the model which relation is informative; the RL found it from the
-distances alone.
+**Small table (YelpChi, layer 3, per seed, R-U-R / R-T-R / R-S-R):** seed 0: 0.34 / 0.28 / 0.28 · seed 1: 0.26 / 0.28 / 0.28 · seed 2: 0.28 / 0.30 / 0.32 · seed 3: 0.34 / 0.28 / 0.30 · seed 4: 0.50 (frozen) / 0.28 / 0.30.
+
+Notes: The RL responds to a sensible signal: relations whose neighbours drift away from
+fraud nodes get filtered harder. But it is crude. In layer 1 it never leaves its starting
+value, and per seed the ordering of the relations is not stable. Our ablation (slide 14)
+shows the exact thresholds matter little: the RL adds +0.014 over a fixed 50% on YelpChi.
 
 ---
 

@@ -179,9 +179,16 @@ The search space and budget were the same as for the other models (20 random con
 
 Run times are from an RTX 4070 Laptop GPU, so they can't be compared directly with the other models' Kaggle T4 times.
 
-The RL behaves as the paper describes. On YelpChi it keeps R-U-R (same user, the
-homophilous relation) at the highest threshold and filters R-T-R and R-S-R hardest.
-Most thresholds stop moving within 11–25 epochs.
+On average over seeds, the RL keeps R-U-R (same user, the homophilous relation) at the
+highest threshold and filters R-T-R and R-S-R hardest. This does not hold in every seed: at
+layer 3, R-U-R is highest in only 3 of 5 seeds. Thresholds stop moving within 11–25 epochs.
+
+**YelpChi's layer-1 thresholds never move.** In every seed and relation, they bounce
+0.50 ↔ 0.52 (or 0.48). Raising p adds farther neighbours, which raises the distance the
+reward measures, so the RL mostly reacts to its own last move. After 10 alternating rewards,
+the stopping rule (Eq. 7) freezes p at 0.50 at epoch 11. Deeper layers drift down before
+stopping at epochs 18–24, because their inputs change faster during training. Frozen at
+epoch 11: 15 of 15 thresholds in layer 1, 10 of 15 in layer 2, 1 of 15 in layer 3.
 
 ### Does the filter keep the right neighbours?
 
