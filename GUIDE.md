@@ -454,6 +454,33 @@ on steps 1–34:
 
 **The refit numbers are the ones we report.**
 
+**Worked example: GraphSAGE, all 5 seeds** (`results/final.jsonl` → `results/refit.jsonl`):
+
+| Seed | Stage 1 (train 1–29): best epoch / ran | Val AUPRC | Threshold chosen on 30–34 | Stage 1 test AUPRC / F1 | Refit (train 1–34): epochs, threshold | Refit test AUPRC / F1 |
+|---|---|---|---|---|---|---|
+| 0 | 261 / 311 | 0.958 | 0.928 | 0.582 / 0.617 | 261, 0.928 | 0.678 / 0.659 |
+| 1 | 234 / 284 | 0.949 | 0.884 | 0.578 / 0.589 | 234, 0.884 | 0.691 / 0.656 |
+| 2 | 183 / 233 | 0.946 | 0.899 | 0.618 / 0.610 | 183, 0.899 | 0.688 / 0.654 |
+| 3 | 349 / 399 | 0.961 | 0.914 | 0.576 / 0.580 | 349, 0.914 | 0.737 / 0.698 |
+| 4 | 179 / 229 | 0.950 | 0.921 | 0.548 / 0.581 | 179, 0.921 | 0.666 / 0.621 |
+
+What stays the same between stage 1 and the refit:
+- configuration;
+- seed, and so the starting weights;
+- feature scaling (statistics from steps 1–29);
+- number of epochs, which in full batch is the number of weight updates;
+- threshold.
+
+Only the training nodes change: 26,381 → 29,894, and fraud 2,871 → 3,462.
+
+**What the refit assumes (not tested):**
+- The best epoch count found on 1–29 is still about right with 13% more data.
+- A threshold chosen for the stage-1 model still suits the refit model, which is a
+  different set of weights.
+
+If either is off, the refit numbers are slightly *pessimistic*, not inflated, because
+nothing was tuned on test.
+
 Unlabelled nodes stay in the graph, so their features flow through messages, but they
 never enter the loss or the metrics.
 
