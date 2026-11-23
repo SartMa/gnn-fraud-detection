@@ -9,13 +9,14 @@ Every number matches the deck. The CARE-GNN part (slides 15–23) is the most de
 - "Point at" tells you where to look on the slide.
 - "If asked" gives short answers for likely questions. There is a bigger list at the end.
 
-**Timing:** about 14 minutes, which leaves time for questions in a 15-minute slot.
+**Timing:** about 15 minutes. If you need to be shorter, use the one-line version on slide 21
+and skip the "If asked" parts.
 
 | Part | Slides | Time | Suggested speaker |
 |---|---|---|---|
 | Problem and setup | 1–8 | ~4 min | speaker 1 |
 | GCN, GraphSAGE, GATv2 | 9–14 | ~3 min | speaker 2 |
-| CARE-GNN | 15–23 | ~5 min | speaker 3 |
+| CARE-GNN | 15–23 | ~6 min | speaker 3 |
 | The two analyses and conclusions | 24–26 | ~2 min | speaker 4 |
 
 ---
@@ -205,170 +206,270 @@ Every number matches the deck. The CARE-GNN part (slides 15–23) is the most de
 
 ## Part 3: CARE-GNN (the main part)
 
-**Transition:**
+Each script below follows its slide in reading order: top to bottom, left to right. The
+*(point at …)* cues tell you where the audience should be looking.
+
+**Transition from GATv2:**
 > So far, none of these models was designed for camouflage. The next one was.
 
 ### Slide 15: CARE-GNN, filter neighbours first, then aggregate (45 s)
 
-**Point at:** the five boxes, then the table underneath.
+**Say:**
+> *(point at the title)* CARE-GNN stands for "camouflage-resistant GNN". Its idea is in
+> the title: **filter the neighbours first, then aggregate.** A normal GNN averages all
+> the neighbours; CARE-GNN first decides which ones to listen to.
+>
+> *(point at the five boxes, left to right)* It works in five steps.
+> - **Box 1:** the input is a graph with several edge types. The paper calls them
+>   relations. YelpChi, for example, has three.
+> - **Box 2:** a small classifier gives every node a "fraudness" score, and neighbours are
+>   compared using that score.
+> - **Box 3:** for each edge type, we keep only the most similar share of neighbours, called
+>   p. A reinforcement-learning rule tunes p.
+> - **Box 4:** we average the kept neighbours within each edge type, then combine the edge
+>   types, weighted by p.
+> - **Box 5:** a classifier says fraud or genuine.
+>
+> Boxes 1 and 5 are the same as in any GNN. The three green boxes are what CARE-GNN adds,
+> and the next four slides go through them.
+>
+> *(point at the table)* The table shows the two tricks it defends against. With **feature
+> camouflage**, the fraudster makes its own features look normal; CARE-GNN answers by
+> comparing neighbours by **predicted label**, learned from the labels, not by raw features.
+> With **relation camouflage**, the fraudster connects to many honest users; CARE-GNN answers
+> by **dropping dissimilar neighbours, separately for each edge type, before averaging.**
+>
+> *(point at the footer)* It comes from Dou et al., CIKM 2020. It isn't in any library, so we
+> implemented it from the paper and checked it against the authors' code.
+
+### Slide 16: Step 1, compare neighbours by predicted label (40 s)
 
 **Say:**
-> CARE-GNN means "camouflage-resistant GNN". It comes from a 2020 paper. It isn't in any
-> library, so we implemented it ourselves from the paper and checked it against the authors'
-> code.
+> *(point at the first formula)* Step 1: **one score per node, at every layer.** A small
+> network, the MLP, turns each node's representation into a single number, s_v, which is its
+> fraud score. Each layer has its own scorer.
 >
-> The idea is simple: **before averaging the neighbours, filter them.** Think about checking
-> whether someone is a scammer by asking the people they know. If they've made friends with
-> lots of honest people on purpose, asking everyone tells you nothing. So you do three
-> things. First, make a rough guess of how scammer-like each person is. Second, only listen
-> to the contacts whose guess is close to the person's own. Third, do this separately for
-> each kind of contact. Those are steps 2, 3 and 4 on the slide.
+> *(point at the D and S formulas)* To compare two neighbours, we squash both scores into the
+> range −1 to +1 with tanh and take the difference. That's the **distance** D. The
+> **similarity** S is just 1 minus the distance.
 >
-> The table shows the two tricks it defends against. When a fraudster makes its features
-> look normal, CARE-GNN compares nodes by *predicted label* instead of raw features. When a
-> fraudster connects to honest users, it drops the dissimilar neighbours, separately for
-> each edge type.
+> *(point at the loss formula)* The scorer is **trained on the labelled training nodes**,
+> with its own loss: a standard fraud-or-not loss, binary cross-entropy. So the score learns
+> to predict the label.
+>
+> *(point at the worked example)* Here's an example with made-up numbers. The centre is a
+> fraud node with a score of 0.80. Neighbour A has 0.75, so the distance is 0.05 and the
+> similarity 0.95. B has 0.70: distance 0.10, similarity 0.90. C and D are negative, so they
+> look honest: their distances are 1.10 and 1.40, and their similarities are negative. The
+> green rows, A and B, are the ones the filter would keep.
+>
+> *(point at the two small boxes)* There are two reasons for this design. First, it's
+> trained on labels, so the score tracks fraud versus genuine, not surface features a
+> fraudster can fake. Second, it's cheap: with one score per node, comparing a node with all
+> its neighbours is one subtraction per edge, even with 7 million edges.
 
-### Slide 16: Step 1, compare neighbours by predicted label (35 s)
-
-**Point at:** the worked-example table.
+### Slide 17: Step 2, keep the most similar neighbours per relation (30 s)
 
 **Say:**
-> Step 1. A tiny model gives every node one number, a fraud score. It's trained directly on
-> the fraud labels, with its own loss. The distance between two connected nodes is then just
-> the difference between their scores.
+> *(point at the rule)* Step 2 is the filter. For each node and each edge type, sort the
+> neighbours by distance and keep the closest **p times the number of neighbours**, rounded
+> up. Rounding up means a node always keeps at least one neighbour. Remember that for the
+> Elliptic analysis later.
 >
-> In the example, the centre is a fraud node with a score of 0.8. Neighbours A and B score
-> 0.75 and 0.7, which is close, so they probably have the same label. C and D are negative:
-> they look honest, so they're far away.
+> *(point at the circles)* In this picture p is 0.5. The node has 10 neighbours, so the 5
+> most similar, from 0.98 down to 0.80, are kept, and the 5 least similar, from 0.65 down to
+> 0.10, are dropped.
 >
-> There are two reasons for this design. It's trained on labels, so it's harder to fool than
-> raw features. And it's cheap: one subtraction per edge, even with millions of edges.
+> *(point at the green box)* The key point is that every edge type has its own p, and every
+> layer does too. On YelpChi, at layer 3, CARE-GNN keeps 34 percent of the "same user"
+> neighbours but only 28 percent of the "same product, same month" neighbours, on average
+> over 5 seeds.
+>
+> *(point at the implementation note)* In our code this runs for all nodes at once on the
+> GPU, with one sort per edge type. YelpChi's largest edge type alone has about 6.8 million
+> edges.
 
-### Slide 17: Step 2, keep the most similar neighbours per edge type (25 s)
-
-**Point at:** the kept circles versus the crossed-out ones.
+### Slide 18: Step 3, RL decides how many neighbours to keep (40 s)
 
 **Say:**
-> Step 2. For each node and each edge type, we sort the neighbours by that distance and keep
-> only the closest share, called p. Here p is 0.5, so the five most similar neighbours stay
-> and the five least similar are dropped. Every edge type has its own p, and so does every
-> layer. In our code this runs for all nodes at once on the GPU, with one sort per edge type.
-
-### Slide 18: Step 3, the RL rule chooses how many to keep (35 s)
-
-**Point at:** the four rules on the left, then the three lines on the chart.
-
-**Say:**
-> Step 3: how big should p be? The paper calls this reinforcement learning, but it's really
-> a simple up-or-down rule.
-> - Once per epoch, it measures how far the fraud training nodes are from the neighbours
->   they kept.
-> - If that distance didn't go up, p goes up by 0.02, so a few more neighbours are kept.
-> - If it went up, p goes down by 0.02.
-> - When p has just been bouncing up and down for 10 epochs, it freezes.
+> *(point at the first line)* Step 3 decides how big p should be. It runs once per epoch,
+> for every layer and every edge type.
 >
-> The chart shows Amazon. "Similar text" stays at 0.5, "same product" settles at 0.38, and
-> "same rating" at 0.32. So different edge types end up with different filters, all within
-> about 25 epochs.
+> *(point at the four numbered rules, one by one)*
+> 1. It measures **G**: the average distance between the fraud training nodes and the
+>    neighbours they kept.
+> 2. If G **did not go up** since the last epoch, the reward is +1, and p goes **up** by
+>    0.02, so a few more neighbours are kept.
+> 3. If G **went up**, the reward is −1, and p goes **down** by 0.02.
+> 4. When the last 10 rewards add up to 2 or less, either way, p is just bouncing up and
+>    down, so it has settled and stops changing.
+>
+> *(point at the green box)* p starts at 0.5. The paper calls this reinforcement learning,
+> but it's really a simple two-choice rule, up or down, not deep RL.
+>
+> *(point at the chart)* This is Amazon, seed 0, over the first 30 epochs.
+> - The purple line, "similar text", wobbles around 0.5 and stops at epoch 11, at **0.50**.
+> - The green line, "same product", rises a little, then falls, and stops at epoch 21, at
+>   **0.38**.
+> - The gold line, "same star rating within a week", falls further and stops at epoch 24, at
+>   **0.32**.
+>
+> So different edge types end up with different filters, all within about 25 epochs.
 
 **If asked "is that real reinforcement learning?":**
-> Only in a very simple sense. It's a two-action bandit: move p up or down. There is no
-> neural network in it.
+> Only in a very simple sense. It's a two-action bandit, up or down. There is no neural
+> network in it.
 
-### Slide 19: Step 4, combine the relations (30 s)
-
-**Point at:** the formula, then the three labels under it.
+### Slide 19: Step 4, combine the relations, weighted by the RL (40 s)
 
 **Say:**
-> Step 4 puts it together. The node's new representation is its own embedding, plus, for each
-> edge type, the average of the kept neighbours multiplied by p.
+> *(point at the formula)* Step 4 builds the node's new representation. Inside the brackets
+> we add up the node's own embedding, plus, for each edge type, p times the average of its
+> kept neighbours. Then we apply one weight matrix W and a ReLU.
 >
-> Notice that **p does two jobs**: it decides how many neighbours are kept, and how loudly
-> that edge type speaks. Remember this, because it's the key to the ablation two slides from
-> now.
+> *(point at the three boxes, left to right; their colours match the formula)*
+> - **Black, h_v:** the node keeps its own embedding.
+> - **Green, the mean over kept neighbours:** each edge type is averaged separately.
+> - **Purple, p:** the threshold from the RL doubles as that edge type's weight, so no
+>   attention weights are needed.
 >
-> For training, the loss is the classification loss plus 2 times the scorer's loss. Each
-> epoch uses all the fraud nodes plus an equal random set of genuine ones. That's called
-> under-sampling.
+> So p does **two jobs**: how many neighbours are kept, and how loudly that edge type speaks.
+> Keep this in mind for the ablation in two slides. Also notice that the node and its
+> neighbours all go through **one shared W**. That matters for the results on the next slide.
+>
+> *(point at the training loss)* The training loss has three parts. L_GNN is the normal
+> fraud classification loss. λ1 times L_Simi trains the scorer from step 1, with λ1 equal to
+> 2. The last term is ordinary weight decay.
+>
+> *(point at the class-balance box)* For class balance, each epoch uses all the fraud
+> training nodes plus the same number of randomly picked genuine nodes. This is called
+> under-sampling, and it's what the paper does.
 
-### Slide 20: CARE-GNN results (40 s)
-
-**Point at:** the three big numbers, then the first two "What we learned" points.
+### Slide 20: CARE-GNN, results and hyperparameters (45 s)
 
 **Say:**
-> Here are the results: 0.539 on Elliptic, 0.693 on YelpChi and 0.865 on Amazon.
+> *(point at the three numbers)* These are CARE-GNN's test AUPRC, averaged over 5 seeds:
+> **0.539** on Elliptic, **0.693** on YelpChi and **0.865** on Amazon.
 >
-> On **YelpChi**, CARE-GNN is second, more than double GCN, and it has the best AUROC of any
-> model, 0.916. YelpChi is where camouflage hurts most: its features are weak and only one
-> edge type can be trusted. That's the situation CARE-GNN was built for.
+> *(point at the table)* These are the best settings that tuning found. Dropout 0.2 won on
+> all three datasets. YelpChi wanted the biggest model, with 3 layers and 128 dimensions,
+> while Amazon was best with just one layer. The last column shows what the RL learned. For
+> example, on Amazon it keeps 38 percent of "same product" neighbours, 32 percent of "same
+> rating", and 44 percent of "similar text".
 >
-> On **Elliptic and Amazon** it's below GraphSAGE and GATv2. The reason is in the formula on
-> the previous slide: the node and its neighbours are added together before *one shared*
-> weight matrix, so CARE-GNN can't keep "self" apart the way GraphSAGE does. On Amazon the
-> node's own features are very strong, and mixing in neighbours waters them down.
+> *(point at "What we learned", one bullet at a time)*
+> - **Second on YelpChi**, where camouflage hurts most, and the **best AUROC of any model**,
+>   0.916. YelpChi's features are weak and only one edge type can be trusted, which is
+>   exactly the situation CARE-GNN was built for.
+> - **Below GraphSAGE and GATv2 on Elliptic and Amazon.** As we saw in step 4, the node and
+>   its neighbours are summed **before one shared W**, so it can't keep "self" apart the way
+>   GraphSAGE does. When the node's own features are strong, mixing in neighbours waters
+>   them down.
+> - **On YelpChi, the RL keeps "same user" the highest on average**, and filters the two
+>   "same product" edge types the hardest.
 >
-> It's cheap, about as fast as GCN. And our scores are higher than the paper's. With the
-> paper's own preprocessing we land within 5 points of it, so the gap comes from our feature
-> scaling, not from a bug.
+> *(point at the three small cards)* It's cheap: 40 milliseconds per epoch, about 15
+> thousand parameters and 577 megabytes on Elliptic, which is about the same as GCN.
+>
+> *(point at the caveat)* One caveat: our YelpChi AUROC is much higher than the paper's,
+> 91.6 against 75.7. When we use the paper's own preprocessing and training length, we land
+> within 5 points of it. So most of the gap comes from how we scale the features, not from a
+> bug.
 
-**If asked "why is YelpChi 'most camouflaged' when Amazon fraudsters have fewer fraud neighbours?":**
+**If asked "why is YelpChi 'where camouflage hurts most' if Amazon fraudsters have fewer fraud neighbours?":**
 > Counting neighbours, Amazon is more camouflaged. But on Amazon the features alone already
-> get 0.879, so the camouflage barely matters. On YelpChi the features are weak, so you have
-> to use the graph, and only one edge type can be trusted. That's where camouflage hurts
-> most.
+> get 0.879, so the camouflage barely matters. On YelpChi the features are weak, so you need
+> the graph, and only one edge type can be trusted.
 
-### Slide 21: What the filter does, the ablation (50 s): the most important CARE slide
-
-**Point at:** the three "all → kept" numbers first, then rows A, B and E in the table.
+### Slide 21: CARE-GNN, what the filter does, the ablation (60 s): the most important CARE slide
 
 **Say:**
-> Does the filter actually work? At the top: yes, mechanically. For fraud nodes, the share of
-> fraud among their neighbours roughly **doubles** after filtering, from 18 to 38 percent on
-> YelpChi. But 60 to 90 percent of what it keeps is still honest, so camouflage is reduced,
-> not removed.
+> *(point at the three cards at the top)* First, does the filter do its job? These numbers
+> show the share of fraud among a fraudster's neighbours, before and after filtering. On
+> YelpChi "same product, same month" it goes from 0.177 to 0.379. On "same product, same
+> star" it goes from 0.187 to 0.387. On Amazon "same product" it goes from 0.176 to 0.383.
 >
-> At the bottom: which part of CARE-GNN gives the accuracy? Remember that p does two jobs. So
-> we added two control experiments that the paper doesn't have.
-> - **Row A** keeps every neighbour at full weight: 0.577 on YelpChi.
-> - **Row B** still keeps every neighbour, but at **half weight**: 0.686. That single change
->   gives plus 0.109.
-> - **Full CARE-GNN, row E**, is 0.693. That's only 0.007 more than row B.
+> *(point at the green box)* So the filter **roughly doubles** the share of fraud
+> neighbours. But 60 to 90 percent of what it keeps is still honest. The camouflage is
+> reduced, not removed.
 >
-> So most of the gain comes from **turning the neighbours' volume down**, not from
-> **choosing** them. Choosing by fraud score does beat choosing at random (row C to row D,
-> plus 0.021), so the filter carries real signal, but it's small. And on Amazon, merging the
-> edge types into one graph lifts CARE-GNN to 0.891: less mixing helps when the node's own
-> features are strong.
+> *(point at the table)* Next, which part of CARE-GNN gives the accuracy? Each row changes
+> one thing.
+> - **A** keeps all neighbours at full weight, so there's no filter.
+> - **B** keeps all neighbours but gives them half the weight.
+> - **C** keeps a random half.
+> - **D** keeps the closest half, with no RL.
+> - **E** is the full CARE-GNN.
+>
+> Rows B and C are our own control experiments. The paper doesn't have them.
+>
+> *(point at "What the ablation shows", one bullet at a time)*
+> - **Most of the gain comes from down-weighting the neighbours, not from picking them.**
+>   Going from A to B, the only change is halving the neighbours' weight, and that gives
+>   plus 0.109 on YelpChi. Going from B to the full model E adds only 0.007 more.
+> - **Picking by predicted label does beat picking at random:** from C to D is plus 0.021
+>   on YelpChi. So the filter carries real signal, but it's small.
+> - **Separate edge types help on YelpChi but hurt on Amazon.** Look at the "merged graph"
+>   row. Merging is worse on YelpChi (0.638) but better on Amazon (0.891), because on Amazon
+>   the node's own features carry the signal and less mixing helps.
+>
+> *(point at the last row)* On Elliptic, splitting the edges by the direction of the money
+> helps: 0.476 against 0.409.
+>
+> *(point at the footnote)* The Elliptic numbers here train on steps 1 to 29, not the refit,
+> so they're lower than the headline 0.539.
 
 **One-line version, if you are short of time:**
 > The filter does its job, but most of CARE-GNN's gain comes from giving neighbours less
 > weight, not from picking them.
 
-### Slide 22: Depth sweep (30 s)
-
-**Point at:** the three lines, especially Amazon going down.
+### Slide 22: CARE-GNN, shallow is enough (depth sweep) (35 s)
 
 **Say:**
-> Next, depth. We retrained CARE-GNN changing only the number of layers. Amazon wants one
-> layer: 0.868, falling to 0.683 at 8 layers. YelpChi needs two: one layer gives 0.593, and
-> it stays flat around 0.685 up to 4 layers. Elliptic is noisy.
+> *(point at the chart)* Here we retrained CARE-GNN changing **only** the number of layers:
+> 1, 2, 3, 4 and 8. Each point is the test AUPRC averaged over 3 seeds. The ring marks each
+> dataset's best score, and the grey area, 4 and 8 layers, is outside our tuning range.
 >
-> Each extra layer mixes in neighbours from further away, until fraud and genuine look
-> alike. That's called over-smoothing. Depth also costs time: 8 layers is about 10 times
-> slower. So 1 to 3 layers is enough, and 8 is never better.
+> *(point at the right side, one bullet at a time)*
+> - **Amazon wants one layer:** 0.868, falling to 0.683 at 8 layers. That's the green line
+>   going down.
+> - **YelpChi needs two:** 1 layer gives 0.593, then it's flat around 0.685 up to 4 layers.
+>   That's the black line.
+> - **Elliptic is noisy:** its best test score is at 1 layer, 0.512, but its best validation
+>   score is at 3 layers, 0.908. That's the purple line.
+> - **Depth costs time:** going from 1 to 8 layers, an epoch goes from 27 to 272
+>   milliseconds on YelpChi, and from 28 to 261 on Amazon.
+>
+> Why do more layers hurt? Each layer mixes in neighbours from one step further away. After
+> many layers every node looks like an average of a big part of the graph, so fraud and
+> genuine start to look alike. That's called over-smoothing.
+>
+> *(point at the green box)* So 1 to 3 layers is enough on every dataset, and 8 layers is
+> never better.
 
-### Slide 23: The similarity-loss weight λ1 (30 s)
-
-**Point at:** the flat Amazon line, and the one point at λ1 = 0.
+### Slide 23: CARE-GNN, does the similarity-loss weight λ1 matter? (35 s)
 
 **Say:**
-> The last knob is λ1, the weight of the scorer's loss. At zero the scorer is never trained,
-> so the filter ranks neighbours at random. On Amazon that costs 0.026. But **any** weight
-> above zero gives exactly 0.868. With one layer, λ1 only scales the scorer's own gradient,
-> and the Adam optimiser cancels out that scaling. YelpChi is flat too. Elliptic goes the
-> other way, but its validation score doesn't change, so that's mostly noise from the time
-> shift. The lesson: keep the loss on, and don't worry about its exact weight.
+> *(point at the subtitle)* λ1 is the weight of the scorer's loss from step 1. We tried 0,
+> 0.5, 1, 2 and 4. The paper uses 2, which is the grey column. All three charts use the same
+> scale.
+>
+> *(point at the panels, left to right)*
+> - **Elliptic** is best with the loss **off**, 0.478, and falls to 0.347 at 4. But its
+>   validation score stays flat at about 0.89, so this is mostly noise from Elliptic changing
+>   over time.
+> - **YelpChi** is flat: between 0.686 and 0.705 for every weight.
+> - **Amazon:** switching the loss off costs 0.026, giving 0.842. From 0.5 upwards it's
+>   exactly 0.868 every time.
+>
+> *(point at the green box)* The lesson: keep the loss on for YelpChi and Amazon, but its
+> exact weight barely matters. At λ1 = 0 the fraud scorer is never trained, so the filter
+> ranks neighbours at random.
+
+**If asked "why exactly 0.868 every time on Amazon?":**
+> Amazon's CARE-GNN has one layer, and there the scorer's loss only touches the scorer's own
+> weights. λ1 just makes that gradient bigger or smaller, and the Adam optimiser
+> automatically cancels out the size. So every λ1 above zero trains the same model.
 
 ---
 
