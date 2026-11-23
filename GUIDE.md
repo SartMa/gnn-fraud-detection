@@ -8,7 +8,7 @@ A reference to come back to. Every number here comes from the result files:
 Contents:
 - [0. Basics](#0-basics-read-once): the task, what each model computes, the metrics, config terms, the exact training recipe
 - [1. Elliptic](#1-elliptic)
-- [2. YelpChi](#2-yelpchi) (to come)
+- [2. YelpChi](#2-yelpchi)
 - [3. Amazon](#3-amazon) (to come)
 
 ---
@@ -791,7 +791,330 @@ test predictions.
 ---
 
 ## 2. YelpChi
-*(to come)*
+
+### 2.1 What the data is
+- **Nodes:** 45,954 Yelp reviews of hotels and restaurants in Chicago. **Every node is
+  labelled.**
+  - 6,677 are spam (fraud), **14.5%**.
+  - 39,277 are genuine ("recommended" by Yelp's filter).
+- **Features:** 32 hand-crafted features per review, from the review text and behaviour
+  statistics.
+- **Three relations (edge types)** between reviews:
+
+  | Relation | Meaning | Undirected edges | Avg neighbours | Fraud node's neighbours that are fraud | Genuine node's neighbours that are genuine |
+  |---|---|---|---|---|---|
+  | R-U-R | same user | 49,315 | 2.1 | **0.91** | 1.00 |
+  | R-T-R | same product, same month | 573,616 | 25.0 | **0.18** | 0.86 |
+  | R-S-R | same product, same star rating | 3,402,743 | 148.1 | **0.19** | 0.87 |
+  | Merged ("homo") | any of the three | 3,846,979 | 167.4 | **0.18** | 0.87 |
+
+  The edge counts match the CARE-GNN paper's Table 2.
+- **Camouflage is heavy:**
+  - 94.5% of fraud reviews have mostly genuine neighbours in the merged graph, and 82.5%
+    have fewer than 25% fraud neighbours.
+  - 99.5% of genuine reviews have mostly genuine neighbours.
+- **The one honest relation (R-U-R) barely reaches fraud.**
+  - Only **18%** of fraud reviews have any same-user neighbour, against 58% of genuine
+    reviews. When it exists, it's 91% fraud.
+  - R-U-R is only **1.3%** of the merged edges; R-S-R is 88.5%. **In the merged graph the
+    informative relation is drowned** by the camouflaged ones.
+- **Dense:** about 167 neighbours per review (median 168, max 501).
+- **Source:** DGL `FraudYelp.zip` (`.mat` file: `homo`, `net_rur`, `net_rtr`, `net_rsr`,
+  `features`, `label`).
+- **Reference papers:** CARE-GNN (Dou et al. 2020), BWGNN (Tang et al. 2022), GADBench
+  (Tang et al. 2023).
+
+### 2.2 How we split it (random, stratified by label)
+| Part | Nodes | Fraud | Fraud rate (= random AUPRC) |
+|---|---|---|---|
+| Train | 18,382 (40%) | 2,671 | 14.5% |
+| Validation | 9,190 (20%) | 1,335 | 14.5% |
+| Test | 18,382 (40%) | 2,671 | **14.5%** |
+
+- Split seed 42, the same for every model.
+- Unlike Elliptic there is no time order, so **validation and test come from the same
+  distribution**. [measured] Validation AUPRC ≈ test AUPRC in every tuning trial (best
+  GraphSAGE: 0.720 val, 0.717 test). So here validation is a reliable guide.
+- No refit: the train/val/test proportions already match BWGNN (40% / 20% / 40%) and the
+  CARE paper's 40% training ratio.
+- Class weights: π = 0.145, so fraud 3.44 vs genuine 0.58 (about 5.9:1).
+
+### 2.3 Winning configurations (20 tuning trials each)
+| Model | hidden | layers | dropout | lr | weight decay | other | Params | Val AUPRC over 20 trials (min – median – max) |
+|---|---|---|---|---|---|---|---|---|
+| MLP | 128 | 3 | 0.2 | 0.01 | 0 | | 37,506 | 0.465 – 0.503 – **0.598** |
+| GCN | 128 | 3 | 0.2 | 0.01 | 0 | | 37,506 | 0.259 – 0.280 – **0.329** |
+| GraphSAGE | 128 | 3 | 0.2 | 0.001 | 5e-4 | | 74,370 | 0.562 – 0.633 – **0.720** |
+| GATv2 | 128 | 2 | 0.2 | 0.001 | 5e-4 | 4 heads, mini-batch 1,024, fanout 15/10 | 42,242 | 0.256 – 0.612 – **0.661** |
+| CARE-GNN | 128 | 3 | 0.2 | 0.001 | 0 | 3 relations, λ = 2, RL, under-sampling | 37,797 | 0.326 – 0.621 – **0.683** |
+
+- Every winner uses 128 hidden (the grid maximum) and dropout 0.2. Every winner except
+  GATv2 uses 3 layers (also the maximum).
+- GCN and the MLP have identical parameter counts: GCNConv has the same weights as a
+  linear layer.
+- GATv2 is the only mini-batched model. It sees **15 sampled neighbours at hop 1 out of
+  about 167** (about 9%).
+
+**Best epochs per seed (seeds 0–4) and epochs run:**
+
+| Model | Best epoch | Ran |
+|---|---|---|
+| MLP | 187, 204, 268, 397, 263 | +50 each |
+| GCN | 371, 233, 284, 268, 351 | +50 each |
+| GraphSAGE | 469, 497, 499, **500, 499** | **all 5 hit the 500 cap** |
+| GATv2 | 425, 283, 455, 379, 327 | one seed hit the cap |
+| CARE-GNN | 331, 489, 491, 483, 476 | 4 of 5 hit the cap |
+
+- GraphSAGE and CARE-GNN were **still improving when stopped**. Their numbers are
+  slightly under-trained.
+- [measured] How much it matters: a GraphSAGE configuration with a 10× higher lr (0.01)
+  converged by epoch 325 and reached 0.712 validation vs 0.720. The cost of the cap looks
+  small (≤ 0.01), but it's not zero.
+
+### 2.4 Results (test, mean of 5 seeds)
+| Model | AUPRC | AUROC | Fraud F1 | Macro F1 | Fraud F1 @0.5 | Macro F1 @0.5 | Thresholds (5 seeds) |
+|---|---|---|---|---|---|---|---|
+| MLP | 0.602 ± 0.004 | 0.868 ± 0.002 | 0.562 ± 0.003 | 0.743 | 0.513 | 0.685 | 0.69–0.73 |
+| GCN | 0.318 ± 0.006 | 0.709 ± 0.011 | 0.355 ± 0.008 | 0.587 | 0.353 | 0.559 | 0.52–0.59 |
+| **GraphSAGE** | **0.720 ± 0.002** | 0.911 ± 0.001 | **0.650 ± 0.003** | **0.795** | 0.612 | 0.760 | 0.59–0.76 |
+| GATv2 | 0.654 ± 0.007 | 0.887 ± 0.003 | 0.596 ± 0.005 | 0.761 | 0.548 | 0.713 | 0.62–0.69 |
+| CARE-GNN | 0.693 ± 0.010 | **0.916 ± 0.002** | 0.642 ± 0.005 | 0.788 | 0.591 | 0.742 | 0.72–0.79 |
+
+- Lift over random (AUPRC ÷ 0.145):
+
+  | MLP | GCN | GraphSAGE | GATv2 | CARE-GNN |
+  |---|---|---|---|---|
+  | 4.2× | **2.2×** | 5.0× | 4.5× | 4.8× |
+
+- Seed-to-seed spread is tiny (± 0.002–0.010), much smaller than on Elliptic. The ranking
+  is stable.
+- **Not available:** precision, recall and confusion matrices. YelpChi predictions were
+  not saved; only Elliptic's were, in Milestone 3.
+
+**Efficiency:**
+
+| Model | s/epoch | Total train (s) | Test inference (s) | Params | Peak GPU (MB) | GPU |
+|---|---|---|---|---|---|---|
+| MLP | 0.007 | 2.3 | 0.002 | 37,506 | 322 | T4 |
+| GCN | 0.135 | 47.6 | 0.024 | 37,506 | 1,161 | T4 |
+| GraphSAGE | 0.100 | 50.1 | 0.023 | 74,370 | 744 | T4 |
+| GATv2 | **1.261** | 533.2 | 0.804 | 42,242 | 916 | T4 (mini-batch: many updates per epoch) |
+| CARE-GNN | 0.118 | 56.0 | 0.072 | 37,797 | 808 | RTX 4070 (not comparable) |
+
+**CARE-GNN extras:**
+- **Learned keep-share `p`** for (R-U-R, R-T-R, R-S-R), per layer:
+  - **Layer 1: 0.5 / 0.5 / 0.5 in all 5 seeds.** The RL froze at epoch 11 every time, so
+    layer 1 is effectively "keep the closest 50%".
+  - Layer 2: 0.30–0.50.
+  - Layer 3: R-T-R and R-S-R at 0.28–0.32; R-U-R 0.26–0.50. R-U-R is kept higher than
+    R-T-R in 3 of 5 seeds, so "RL trusts the honest relation more" is only weakly
+    supported.
+- **Filter check** (seed 0, test nodes; share of a fraud node's neighbours that are also
+  fraud):
+
+  | Relation | All neighbours | Kept, layer 1 | Kept, layer 2 | Kept, layer 3 |
+  |---|---|---|---|---|
+  | R-T-R | 0.177 | 0.220 | 0.270 | **0.379** |
+  | R-S-R | 0.187 | 0.227 | 0.280 | **0.387** |
+  | R-U-R | 0.907 | | | 0.925 |
+
+  For genuine nodes, R-T-R goes 0.859 → 0.922 at layer 3.
+- **Ablation** (test AUPRC, 5 seeds):
+
+  | Variant | AUPRC | AUROC |
+  |---|---|---|
+  | **CARE-GNN** | 0.693 ± 0.010 | 0.916 |
+  | Keep all neighbours, no RL ("Fixed-All") | **0.577** ± 0.007 | 0.875 |
+  | Keep closest 50%, no RL ("Fixed-Half") | 0.679 ± 0.004 | 0.914 |
+  | Merged graph as one relation | 0.638 ± 0.004 | 0.880 |
+  | Class weights instead of under-sampling | **0.705** ± 0.009 | 0.919 |
+
+### 2.5 Why the models behaved this way
+
+#### A. One training-free measurement that explains a lot
+We asked how well **a single feature** separates fraud from genuine on the test nodes
+(single-feature AUROC; 0.5 = useless). We computed it on the node's own features and
+after the averaging that each model does. Nothing is trained here.
+
+| Features used | Best single feature | Mean of top 5 | Mean of all 32 |
+|---|---|---|---|
+| Own features (what the MLP and GraphSAGE's `W_self` see) | **0.671** | 0.612 | 0.541 |
+| GCN mix, 1 hop (`Â X`) | 0.562 | 0.547 | 0.520 |
+| Mean of merged-graph neighbours | 0.548 | 0.539 | 0.517 |
+| Mean of R-T-R neighbours | 0.523 | 0.519 | 0.509 |
+| Mean of R-S-R neighbours | 0.545 | 0.536 | 0.516 |
+| Mean of R-U-R neighbours | **0.687** | 0.653 | 0.545 |
+
+- [measured] **Averaging over the merged graph destroys most of the fraud signal.** The
+  best feature drops from 0.671 to about 0.55.
+- [measured] The R-U-R average keeps it, even slightly improves it.
+  - Caveat: 82% of fraud reviews have **no** R-U-R neighbour, so their R-U-R average is
+    all zeros. "Has no same-user reviews" is itself a fraud signal.
+
+#### B. Each model vs the others
+
+**1. GCN fails badly: 2.2× random, and far below the MLP.**
+- [measured] **Every one of GCN's 20 configurations (validation 0.26–0.33) is below every
+  one of the MLP's 20 (0.47–0.60).** It isn't a tuning problem; it's the architecture.
+- [reasoned] With about 168 neighbours, GCN gives a node's own features weight
+  `1/(d+1) ≈ 1/169 ≈ 0.6%`. About 81% of the remaining mix comes from genuine neighbours.
+  A fraud review's vector becomes roughly the average of a mostly-genuine neighbourhood,
+  nearly the same as a genuine review's.
+- [measured] Section A shows exactly that: after GCN's mixing the best feature is only
+  0.562.
+- [measured] Even 1-layer GCN is bad (validation 0.26–0.27). One hop of mixing already
+  destroys the signal; it's not over-smoothing from depth.
+
+**2. GraphSAGE is best (0.720).**
+- [reasoned] `W_self h_i` passes the node's own features through untouched, and Section A
+  shows those are the informative ones. The neighbour mean enters through a separate
+  `W_nbr`, which the model can down-weight.
+- [measured] It's not luck: **its worst configuration (0.562) is close to the MLP's best
+  (0.598)**, and its median (0.633) beats the MLP's best.
+- [untested] We have no edge-removal test for YelpChi (Milestone 3 was Elliptic only),
+  so we can't say how much of GraphSAGE's lead over the MLP comes from reading neighbours
+  at test time. On Elliptic the answer was "almost none". Here we don't know.
+- [measured] It was still improving at the 500-epoch cap. See 2.3: the likely cost is
+  ≤ 0.01.
+
+**3. CARE-GNN is second on AUPRC (0.693), with the best AUROC (0.916).**
+- [measured] **The filter is what makes it work.** With all neighbours kept it scores
+  0.577, *below the MLP*. With the filter it scores 0.693.
+- [reasoned] CARE has no separate self weight. It adds `h_i + Σ p_r · mean(kept)` before
+  one `W`, so without filtering it suffers GCN-style dilution. The filter removes the
+  diluting neighbours: the fraud share among kept R-T-R/R-S-R neighbours rises from about
+  0.18 to about 0.38 by layer 3.
+- [measured] **Separate relations help.** Merging them into one costs 0.055 (0.693 →
+  0.638). That fits Section A: R-U-R is informative but only 1.3% of the merged edges.
+- [measured] **The RL adds only a little.** Fixed-Half without RL scores 0.679, against
+  0.693 with RL (+0.014). In layer 1 the RL never moved `p` from 0.5 at all.
+- [measured] Class weights instead of under-sampling: 0.705 (+0.012). Under-sampling is
+  not what holds it back.
+- [reasoned] Why it's below GraphSAGE: GraphSAGE avoids dilution by keeping the node's
+  own features separate. CARE avoids it by deleting neighbours, but still mixes the node
+  with what's left (60% of which is still genuine). On this data, keeping self separate
+  works better.
+- [untested] Combining the two (CARE's filter with a separate self weight) is the
+  obvious next experiment.
+- [untested] Its AUROC is the highest but its AUPRC isn't. AUROC rewards ranking the many
+  easy genuine reviews low, AUPRC rewards a clean top of the list. CARE seems slightly
+  better at the first and GraphSAGE at the second. We don't have predictions to look
+  deeper.
+
+**4. GATv2 is in the middle (0.654).**
+- [measured] It beats the MLP (+0.052) but trails GraphSAGE (−0.066).
+- [reasoned] Attention can put weight on the node itself, so it avoids GCN's collapse.
+- [untested] Two candidate reasons it trails GraphSAGE:
+  - It sees only 15 sampled neighbours per node at hop 1 (out of about 167), while
+    GraphSAGE sees all of them.
+  - Attention scores are computed from features, and Section A shows neighbour features
+    carry little signal here.
+
+  Running GraphSAGE with the same 15/10 sampling would separate the two.
+- [measured] It is the slowest by far: 1.26 s/epoch, against 0.10 for GraphSAGE.
+
+**5. The MLP (0.602) shows what the features alone can do.** That's 4.2× random. Every
+model except GCN improves on it.
+
+### 2.6 Compared with published results
+
+**(a) BWGNN paper (Tang et al., ICML 2022), Table 2, YelpChi 40% training.**
+- Their setup: the remaining data is split 1:2 into validation and test. **These are the
+  same 40/20/40 proportions as ours**, but a different random draw.
+- Training: 100 epochs, Adam lr 0.01, hidden 64, weighted cross-entropy.
+- Model kept: the one with the best validation macro-F1. Threshold searched on
+  validation in steps of 0.05. DGL implementations, 10 runs.
+- AUROC and macro-F1 (%):
+
+  | Model | Their AUROC | Our AUROC | Their macro-F1 | Our macro-F1 |
+  |---|---|---|---|---|
+  | MLP | 66.5 | **86.8** | 57.6 | **74.3** |
+  | GCN | 56.5 | 70.9 | 54.3 | 58.7 |
+  | GAT (theirs) / GATv2 (ours) | 57.2 | 88.7 | 54.6 | 76.1 |
+  | GraphSAGE | 78.3 | **91.1** | 65.5 | **79.5** |
+  | CARE-GNN | 76.2 | **91.6** | 63.3 | **78.8** |
+  | BWGNN (homo) | 84.0 | – | 71.0 | – |
+  | BWGNN (hetero), their best | **90.5** | – | **77.0** | – |
+
+**(b) CARE-GNN paper (Dou et al., CIKM 2020), Table 3, 40% training.**
+- Their setup:
+  - the rest of the data is the test set;
+  - every model gets the same settings: 1 layer, 64 dims, lr 0.01, weight decay 1e-3,
+    batch 1,024, under-sampling;
+  - "best testing results after thirty epochs".
+- AUROC: GCN 52.5, GAT 56.2, GraphSAGE 54.0, **CARE-GNN 75.7**.
+- Ours: GCN 70.9, GATv2 88.7, GraphSAGE 91.1, CARE-GNN 91.6.
+
+**(c) GADBench (Tang et al., NeurIPS 2023).** Their YelpChi split uses **70% training**
+(their Table 3), so it is *not* our split.
+
+| Result | Their number | Ours (40% train) |
+|---|---|---|
+| Tuned AUPRC (Table 4): MLP / GCN / GraphSAGE / GAT | 47.7 / 20.9 / 46.6 / 43.6 | 60.2 / 31.8 / 72.0 / 65.4 (GATv2) |
+| Tuned AUPRC: BWGNN | 61.5 | – |
+| Tuned AUPRC: XGBoost, **no graph** | **84.0** | – |
+| Tuned AUPRC: RF+graph / XGBoost+graph | 83.9 / **91.1** | – |
+| Relation-aware models (Table 5, AUROC / AUPRC): CARE-GNN | **95.2 / 81.1** | 91.6 / 69.3 |
+| Relation-aware models (Table 5, AUROC / AUPRC): XGBoost+graph | 96.2 / 87.0 | – |
+
+Their GNN search space: hidden ∈ {16, 32, 64}, **100 epochs fixed**, lr 10^U(−3, −1),
+model kept by best validation AUPRC.
+
+**What follows by logic:**
+- **We beat every GNN number in the BWGNN and CARE papers at the same 40% training ratio,
+  except BWGNN (hetero), which ties our GraphSAGE on AUROC (90.5 vs 91.1) and loses on
+  macro-F1 (77.0 vs 79.5).**
+- **[reasoned] The gap is in the setup, not the GNN designs.** Our **no-graph MLP (86.8
+  AUROC) beats their BWGNN (homo) (84.0)**, the method that paper proposes. An MLP can't
+  win through graph design, so the difference has to come from features, preprocessing
+  or training.
+- [measured] Even our *worst* MLP configuration has AUROC 0.819, 15 points above their
+  MLP (66.5).
+- **Concrete differences we can point to:**
+  - [measured, CARE only] **Feature preprocessing.** Rerunning CARE-GNN with the paper's
+    exact settings:
+
+    | Setup | AUROC | AUPRC |
+    |---|---|---|
+    | Row-normalised features, 31 epochs (closest to the paper) | 80.6 ± 0.4 | 0.407 |
+    | Standardised features, 31 epochs | 85.0 ± 0.4 | 0.535 |
+    | Standardised, early stopping (up to 500 epochs) | 87.9 ± 0.2 | 0.602 |
+    | Fully tuned (main result) | 91.6 | 0.693 |
+
+    Standardising is worth **+4.4 AUROC** by itself.
+  - [measured] **Training length.** Our best models peaked at epochs 300–500. BWGNN and
+    GADBench train 100 epochs, and the CARE paper about 30.
+  - [measured] **Width.** Every winner uses hidden 128. That's outside GADBench's range
+    (≤ 64) and above BWGNN's 64. Among our GraphSAGE trials, hidden 32 never exceeded
+    0.661 validation.
+  - [untested] Whether BWGNN and GADBench standardise features: neither paper says.
+- [reasoned] **The remaining 4.9-point gap** between the paper's 75.7 and our closest
+  reproduction (80.6) is unexplained. Candidates:
+  - their mini-batches vs our full batch;
+  - a different random split;
+  - the reference code adding self-loops to relations.
+- **Where we lose:**
+  - [cited] **Tree models win here too.** GADBench's XGBoost with **no graph at all**
+    gets 84.0 AUPRC, and XGBoost+graph 91.1. That's far above every GNN in any paper,
+    ours included.
+  - The training sets differ (70% vs 40%), so the numbers aren't directly comparable,
+    but the gap (91.1 vs 72.0) is too large to be only that.
+  - [cited] GADBench's CARE-GNN reaches 81.1 AUPRC with 70% training, against our 69.3
+    with 40%. It's above ours, but again with 75% more labelled training data. We can't
+    say how much of the gap is data.
+  - [untested] Why GADBench's GraphSAGE (46.6) is far below ours (72.0) despite more
+    training data. Candidates: 100 fixed epochs, hidden ≤ 64, their search space and
+    preprocessing.
+
+### 2.7 Caveats and open items
+- GraphSAGE (all 5 seeds) and CARE-GNN (4 of 5) hit the 500-epoch cap, so they are
+  slightly under-trained (likely ≤ 0.01).
+- No saved YelpChi predictions, so no precision, recall or confusion matrix.
+- No YelpChi edge-removal test, so GraphSAGE's dependence on neighbours here is unknown.
+- One GATv2 configuration (h128, 3 layers, 2 heads, lr 0.005) collapsed to 0.256
+  validation. Probably unstable training; not investigated.
+- The comparisons with published results use the same split *proportions* but different
+  random draws. GADBench uses a different training ratio altogether.
 
 ## 3. Amazon
 *(to come)*
