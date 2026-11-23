@@ -81,7 +81,7 @@ Plain GCN, which averages all neighbours, scores *below* a model that ignores th
 | | MLP (no graph) | GCN (averages neighbours) |
 |---|---|---|
 | Elliptic | 0.606 | 0.523 |
-| YelpChi | 0.602 | 0.319 |
+| YelpChi | 0.602 | 0.318 |
 | Amazon | 0.879 | 0.610 |
 
 Notes: On Amazon, 91% of a fraudster's neighbours are honest; on YelpChi, 82%. This is
@@ -299,7 +299,7 @@ random guessing.
 | Test AUPRC (5 seeds) | MLP | GCN | GraphSAGE | GATv2 | **CARE-GNN** |
 |---|---|---|---|---|---|
 | Elliptic* | 0.606 ± 0.024 | 0.523 ± 0.058 | **0.692 ± 0.024** | 0.674 ± 0.017 | 0.539 ± 0.069 |
-| YelpChi | 0.602 ± 0.004 | 0.319 ± 0.006 | **0.720 ± 0.002** | 0.654 ± 0.007 | 0.693 ± 0.010 |
+| YelpChi | 0.602 ± 0.004 | 0.318 ± 0.006 | **0.720 ± 0.002** | 0.654 ± 0.007 | 0.693 ± 0.010 |
 | Amazon | 0.879 ± 0.017 | 0.610 ± 0.002 | **0.896 ± 0.003** | 0.891 ± 0.011 | 0.865 ± 0.005 |
 
 *Elliptic: retrained on steps 1–34, tested on steps 35–49.
@@ -313,7 +313,7 @@ random guessing.
 | Amazon | 0.808 | 0.966 |
 
 **Takeaways:**
-- YelpChi is where camouflage hurts most: the features alone are weak (MLP 0.602) and only one relation, R-U-R, can be trusted. (Amazon's fraudsters have even fewer fraud neighbours, but there the features alone reach 0.879.) On YelpChi CARE-GNN more than doubles GCN (0.693 vs 0.319), beats GATv2 and the MLP, and is second only to GraphSAGE.
+- YelpChi is where camouflage hurts most: the features alone are weak (MLP 0.602) and only one relation, R-U-R, can be trusted. (Amazon's fraudsters have even fewer fraud neighbours, but there the features alone reach 0.879.) On YelpChi CARE-GNN more than doubles GCN (0.693 vs 0.318), beats GATv2 and the MLP, and is second only to GraphSAGE.
 - On Amazon and Elliptic it is below the MLP.
 
 Notes: Slide 13 explains the Amazon result: CARE's filter works, but how much neighbour
@@ -601,7 +601,7 @@ mini-batch training, the exact distance formula, self-loops in the authors' code
 
 1. **The filter does what it claims, mechanically.** It doubles the share of fraud neighbours that a fraudster keeps (YelpChi 18% → 38%).
 2. **But accuracy comes mainly from how much neighbour information is mixed in.** Halving the neighbour weight alone is worth +0.109 AUPRC on YelpChi. Filtering and RL add only +0.007 on top of that.
-3. **It helps most where camouflage hurts most:** weak features and only one trustworthy relation (YelpChi). It has the best AUROC of all models on YelpChi (0.916) and more than doubles GCN's AUPRC there (0.693 vs 0.319).
+3. **It helps most where camouflage hurts most:** weak features and only one trustworthy relation (YelpChi). It has the best AUROC of all models on YelpChi (0.916) and more than doubles GCN's AUPRC there (0.693 vs 0.318).
 4. **Its weak spot is the aggregation.** The node and its neighbours share one weight matrix, so neighbours dilute the node's own signal. On Amazon the MLP (0.879) and GraphSAGE (0.896) beat it, while merging the relations (less mixing) lifts it to 0.891.
 5. **Keep it shallow, and keep the similarity loss on.**
    - 1–2 layers are enough; 8 layers cost up to 0.185 AUPRC (Amazon).
@@ -653,7 +653,7 @@ why CARE-GNN's Elliptic result varies most (± 0.069).
 | | MLP | GCN | GraphSAGE | GATv2 | CARE-GNN |
 |---|---|---|---|---|---|
 | Elliptic AUPRC / F1 / AUROC | 0.606 / 0.632 / 0.904 | 0.523 / 0.468 / 0.880 | 0.692 / 0.657 / 0.921 | 0.674 / 0.638 / 0.905 | 0.539 / 0.517 / 0.878 |
-| YelpChi AUPRC / F1 / AUROC | 0.602 / 0.562 / 0.868 | 0.319 / 0.355 / 0.709 | 0.720 / 0.650 / 0.911 | 0.654 / 0.596 / 0.887 | 0.693 / 0.642 / 0.916 |
+| YelpChi AUPRC / F1 / AUROC | 0.602 / 0.562 / 0.868 | 0.318 / 0.355 / 0.709 | 0.720 / 0.650 / 0.911 | 0.654 / 0.596 / 0.887 | 0.693 / 0.642 / 0.916 |
 | Amazon AUPRC / F1 / AUROC | 0.879 / 0.832 / 0.967 | 0.610 / 0.592 / 0.909 | 0.896 / 0.832 / 0.970 | 0.891 / 0.841 / 0.970 | 0.865 / 0.808 / 0.966 |
 
 ## B4. Published CARE-GNN numbers vs ours (AUROC)

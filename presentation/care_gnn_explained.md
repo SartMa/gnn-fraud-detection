@@ -122,7 +122,7 @@ ignores the graph completely (test AUPRC):
 | | MLP (no graph) | GCN (averages neighbours) |
 |---|---|---|
 | Elliptic | 0.606 | 0.523 |
-| YelpChi | 0.602 | 0.319 |
+| YelpChi | 0.602 | 0.318 |
 | Amazon | 0.879 | 0.610 |
 
 ### 2.4 Not every kind of edge is equally camouflaged
@@ -166,7 +166,7 @@ types. Elliptic has only one kind of edge, but we can split it by the direction 
     neighbours.
 - **On YelpChi the camouflage hurts most.**
   - The features alone are weak (0.602), so a model has to use the graph, yet most edges are
-    camouflage. Blind averaging loses the most here (GCN 0.319).
+    camouflage. Blind averaging loses the most here (GCN 0.318).
   - The one trustworthy edge type, R-U-R, is only about 2 of a review's 167 neighbours. In a
     merged graph it gets drowned.
 - **This is exactly the situation CARE-GNN is built for:** treat the edge types separately
@@ -474,7 +474,7 @@ Test AUPRC, mean ± standard deviation over 5 seeds:
 | | MLP | GCN | GraphSAGE | GATv2 | **CARE-GNN** |
 |---|---|---|---|---|---|
 | Elliptic (refit) | 0.606 ± 0.024 | 0.523 ± 0.058 | **0.692 ± 0.024** | 0.674 ± 0.017 | 0.539 ± 0.069 |
-| YelpChi | 0.602 ± 0.004 | 0.319 ± 0.006 | **0.720 ± 0.002** | 0.654 ± 0.007 | 0.693 ± 0.010 |
+| YelpChi | 0.602 ± 0.004 | 0.318 ± 0.006 | **0.720 ± 0.002** | 0.654 ± 0.007 | 0.693 ± 0.010 |
 | Amazon | 0.879 ± 0.017 | 0.610 ± 0.002 | **0.896 ± 0.003** | 0.891 ± 0.011 | 0.865 ± 0.005 |
 
 CARE-GNN's other metrics:
@@ -488,7 +488,7 @@ CARE-GNN's other metrics:
 **What this means:**
 - **YelpChi** is where camouflage hurts most (weak features, one trustworthy edge type;
   Section 2.5), and that is where CARE-GNN shines:
-  - it more than doubles GCN (0.693 vs 0.319);
+  - it more than doubles GCN (0.693 vs 0.318);
   - it beats GATv2 and the MLP;
   - it is second only to GraphSAGE.
 - **Amazon and Elliptic:** CARE-GNN is below the MLP.
@@ -1048,7 +1048,7 @@ alarms at the very top (lower AUPRC).
    - Filtering and RL add only +0.007 on top of that.
 3. **It helps most where camouflage hurts most** (weak features, one trustworthy edge
    type). On YelpChi it has the best AUROC of all
-   models (0.916) and more than doubles GCN's AUPRC (0.693 vs 0.319).
+   models (0.916) and more than doubles GCN's AUPRC (0.693 vs 0.318).
 4. **Its weak spot is the aggregation.**
    - The node and its neighbours share one weight matrix, so neighbours water down the
      node's own signal.
