@@ -27,6 +27,7 @@ The course brief is `GNN Project Information.pdf` and our Milestone 1 deck is
 - **Elliptic refit:** tuned configurations retrained on all of time steps 1–34, the same training set as Weber et al. 2019 (`results/refit.jsonl`).
 - **Comparison with published results:** Weber et al. 2019, BWGNN (ICML 2022) and GADBench (NeurIPS 2023). See [Results](#results).
 - **CARE-GNN** (Dou et al., CIKM 2020), written from the paper because it isn't in PyG (`gnnfraud/care.py`). It went through the same tuning, 5 seeds and Elliptic refit as the other models, plus ablations, a reproduction check against the paper and a check of what its neighbour filter keeps. See [CARE-GNN](#care-gnn). These runs used a local RTX 4070 Laptop GPU, not Kaggle.
+- **Dropout, residual connections and normalisation** for the MLP, GCN, GraphSAGE and GATv2 on all three datasets, 3 seeds per variant. Residual connections are the change that matters, mostly for GCN. See [Dropout, residual connections and normalisation](#dropout-residual-connections-and-normalisation).
 
 ### Left to do
 1. **Two analyses on Elliptic, across all three models** (GCN, GraphSAGE, CARE-GNN). Proposed: **robustness** (drop 10–50% of edges, add Gaussian noise to features) and **error analysis by graph structure** (accuracy by node degree, and by whether a node's neighbours share its class). `care.label_agreement` already measures neighbour label agreement for CARE.
@@ -103,7 +104,7 @@ On Elliptic, the table above uses the refit. With the original training set (ste
 
 **What this says**
 - **GCN is below the no-graph MLP on all three datasets.** Averaging over neighbours hurts when fraudsters connect to honest nodes, which is the camouflage effect.
-- **GraphSAGE is best overall.** Keeping a node's own features separate from the neighbour summary is what helps.
+- **GraphSAGE is best overall.** Keeping a node's own features separate from the neighbour summary is what helps. Giving GCN that separate path through a residual connection lifts it from 0.611 to 0.884 on Amazon and from 0.316 to 0.475 on YelpChi (3 seeds; see [dropout, residual connections and normalisation](#dropout-residual-connections-and-normalisation)).
 - **CARE-GNN helps most where camouflage hurts most.** On YelpChi the features alone are weak (MLP 0.602), and only about 18% of a fraud review's R-T-R/R-S-R neighbours are fraud, against 91% for R-U-R. Amazon's fraudsters have even fewer fraud neighbours (6–18% per relation), but there the features alone reach 0.879, so the camouflage matters less. There CARE-GNN is second on AUPRC (0.693), clearly above GATv2 and the MLP, with the best AUROC of all models (0.916). Its filter does keep more fraud neighbours for fraudsters, but the [ablation](#ablation) shows that most of the gain comes from how much weight the neighbour average gets, not from which neighbours are kept. On Amazon and Elliptic it is below the MLP. CARE-GNN sums a node and its neighbours before one shared weight matrix, so it can't keep the node's own features apart the way GraphSAGE does. On Amazon, giving it the merged graph (less neighbour mixing) lifts it to 0.891.
 - **On Amazon the graph adds little:** the features alone already reach about 0.88 AUPRC.
 - **Elliptic collapses after time step 43** (the dark-market shutdown reported by Weber et al.). For steps 35–42, MLP, GraphSAGE and GATv2 reach about 0.66 F1, GCN 0.43 and CARE-GNN 0.50. Every model is at 0.03 or less for steps 43–49.
@@ -367,6 +368,117 @@ sample covers most of the graph, so depths 4 and 8 were not run there.
 - **CARE-GNN is in between** (−0.185 on Amazon, −0.051 on YelpChi). **GATv2 collapses at 3 layers on YelpChi** (0.263).
 - **Depth doesn't matter for the MLP,** which has no graph to over-smooth.
 
+### Dropout, residual connections and normalisation
+
+Each model's tuned configuration with one change, 3 seeds (`results/sweep_tricks_*.jsonl`).
+The unchanged runs are the depth sweep's. Two options were added to the MLP, GCN, GraphSAGE and
+GATv2 for this (`gnnfraud/models.py`):
+
+- **Residual connection** (`--set residual=true`): each layer's input is added to its output,
+  `h = ReLU(norm(conv(dropout(x)))) + skip(x)`, in the order of PyG's `DeepGCNLayer` "res" block.
+  Where input and output sizes differ (the first layer, for every tuned model here), `skip` is a
+  learned linear map without bias. Elsewhere it is the identity.
+- **Normalisation** (`--set norm=batch` or `norm=layer`): BatchNorm or LayerNorm on each
+  layer's output, before the ReLU.
+
+Both are off by default, and off builds exactly the model every earlier run used. Dropout was
+tried at the two values of {0, 0.2, 0.5} each model wasn't tuned to. GATv2 at 8 layers was not
+run (out of memory on Elliptic, too slow with sampling on the others).
+
+Test AUPRC, with validation AUPRC in brackets. `*` marks the tuned dropout; **bold** is the
+variant with the highest validation AUPRC for that model, which tuning would have picked.
+
+| Test AUPRC (validation) | Elliptic | YelpChi | Amazon |
+|---|---|---|---|
+| MLP · dropout 0 | 0.408 (0.833) | 0.537 (0.529) | 0.874* (0.903) |
+| dropout 0.2 | 0.452 (0.880) | 0.604* (0.602) | 0.891 (0.898) |
+| dropout 0.5 | 0.500* (0.895) | 0.512 (0.498) | 0.857 (0.871) |
+| + residual | 0.393 (0.868) | **0.627 (0.619)** | **0.892 (0.907)** |
+| + BatchNorm | 0.584 (0.892) | 0.598 (0.602) | 0.884 (0.896) |
+| + LayerNorm | **0.387 (0.907)** | 0.596 (0.598) | 0.887 (0.881) |
+| GCN · dropout 0 | 0.376 (0.839) | 0.310 (0.314) | 0.604 (0.678) |
+| dropout 0.2 | 0.450 (0.884) | 0.316* (0.321) | 0.611* (0.687) |
+| dropout 0.5 | 0.475* (0.889) | 0.295 (0.307) | 0.597 (0.665) |
+| + residual | 0.424 (0.862) | **0.475 (0.461)** | **0.884 (0.889)** |
+| + BatchNorm | **0.492 (0.915)** | 0.270 (0.290) | 0.601 (0.681) |
+| + LayerNorm | 0.426 (0.908) | 0.281 (0.291) | 0.616 (0.691) |
+| GraphSAGE · dropout 0 | 0.418 (0.904) | 0.625 (0.614) | 0.890 (0.897) |
+| dropout 0.2 | 0.535 (0.938) | 0.719* (0.724) | 0.894* (0.901) |
+| dropout 0.5 | 0.614* (0.950) | 0.619 (0.622) | 0.864 (0.886) |
+| + residual | 0.533 (0.936) | **0.736 (0.729)** | **0.911 (0.913)** |
+| + BatchNorm | **0.559 (0.961)** | 0.709 (0.713) | 0.892 (0.901) |
+| + LayerNorm | 0.660 (0.959) | 0.720 (0.719) | 0.879 (0.885) |
+| GATv2 · dropout 0 | 0.521 (0.911) | running | 0.899* (0.887) |
+| dropout 0.2 | 0.550* (0.949) | 0.653* (0.646) | 0.881 (0.883) |
+| dropout 0.5 | 0.553 (0.931) | running | 0.834 (0.850) |
+| + residual | 0.441 (0.893) | running | **0.889 (0.895)** |
+| + BatchNorm | **0.665 (0.958)** | running | 0.881 (0.883) |
+| + LayerNorm | 0.564 (0.955) | running | 0.895 (0.894) |
+
+At 8 layers, where plain GCN over-smooths:
+
+| Test AUPRC (validation) | Elliptic | YelpChi | Amazon |
+|---|---|---|---|
+| GCN · plain | 0.336 (0.860) | 0.262 (0.276) | 0.331 (0.398) |
+| + residual | 0.420 (0.898) | 0.472 (0.458) | 0.893 (0.893) |
+| + BatchNorm | 0.213 (0.879) | 0.264 (0.280) | 0.331 (0.372) |
+| + residual + BatchNorm | 0.429 (0.865) | 0.472 (0.463) | 0.899 (0.898) |
+| GraphSAGE · plain | 0.427 (0.914) | 0.718 (0.722) | 0.893 (0.903) |
+| + residual | 0.401 (0.903) | 0.727 (0.714) | 0.905 (0.913) |
+| + BatchNorm | 0.560 (0.959) | 0.619 (0.621) | 0.893 (0.900) |
+| + residual + BatchNorm | 0.441 (0.913) | 0.742 (0.737) | 0.907 (0.909) |
+
+`python scripts/tricks_summary.py` prints these tables; add `--long` for standard deviations and
+changes against the tuned model.
+
+**What this says**
+- **Residual connections help on YelpChi and Amazon.** Validation picks them for all 7 finished
+  model–dataset pairs there, and test AUPRC goes up in 6 of the 7 (+0.017 to +0.274; GATv2 on
+  Amazon −0.010).
+- **GCN gains most: 0.611 → 0.884 on Amazon and 0.316 → 0.475 on YelpChi.** Amazon's GCN has
+  one layer, so the only change there is a learned weight on the node's own features,
+  `ReLU(GCN(x)) + W·x`. That is the separate self weight GraphSAGE has built in. It closes
+  almost all of GCN's gap to GraphSAGE on Amazon (0.894) and about 40% of it on YelpChi (0.719).
+  This is the same lesson as CARE-GNN's concatenation variant ([ablation](#ablation)): when most
+  of a fraudster's neighbours are honest, the node's own features need their own path.
+- **Residual connections also stop GCN from over-smoothing; BatchNorm alone doesn't.** At 8
+  layers, a residual connection takes GCN from 0.331 to 0.893 on Amazon and from 0.262 to 0.472
+  on YelpChi, about where residual GCN is at its tuned depth. BatchNorm alone leaves it at 0.331
+  and 0.264, and lowers it on Elliptic (0.213). GraphSAGE hardly over-smooths, but residual +
+  BatchNorm at 8 layers gives its best YelpChi score (0.742, validation 0.737). That is close to
+  CARE-GNN with concatenation (0.749, 5 seeds).
+- **Normalisation changes little on YelpChi and Amazon:** within ±0.02. The exceptions are GCN
+  on YelpChi (BatchNorm −0.046, LayerNorm −0.035) and GraphSAGE + BatchNorm at 8 layers on
+  YelpChi (0.619 ± 0.050, unstable across seeds).
+- **Elliptic doesn't follow this pattern, and its validation is a poor guide.**
+  - Residual connections lower test AUPRC for every model, by 0.05–0.11, and lower validation too.
+  - Validation picks a normalisation for every model instead. That pick beats the tuned model on
+    test for GCN (+0.017) and GATv2 (+0.115, to 0.665), but not for GraphSAGE (−0.055).
+  - For the MLP, the pick is LayerNorm, which has the best validation score (0.907) and the worst
+    test score (0.387). MLP + BatchNorm reaches 0.584 on test with validation flat.
+- **We haven't isolated why residual connections hurt on Elliptic.** One candidate: the skip
+  carries each layer's input around the dropout, which weakens the regularisation, and Elliptic
+  is where removing dropout hurts most (next point).
+- **Dropout: the tuned value is right.** Changing it lowered test AUPRC in 20 of 22 cases. The
+  exceptions:
+  - the MLP on Amazon with 0.2 (+0.017; its validation is lower, so tuning was right not to pick it);
+  - GATv2 on Elliptic with 0.5 (+0.003, within noise).
+
+  Removing dropout on Elliptic costs every model 0.03–0.20. On YelpChi, the MLP and GraphSAGE
+  lose 0.07–0.10 at both 0 and 0.5.
+- **Two Elliptic caveats:**
+  - **BatchNorm sees more than the training nodes.** Training is full-batch on the whole graph,
+    so BatchNorm's statistics include the features (never the labels) of unlabelled and
+    test-period nodes. Message passing sees those features anyway, but for the MLP it is new
+    information about the shifted test period. We haven't tested whether that explains the MLP's
+    gain.
+  - **Weber et al.'s Skip-GCN** is GCN with a skip connection, and it beat their GCN on F1 (0.705
+    vs 0.628). Here GCN + residual also raises Elliptic F1 (0.444 → 0.499) and AUROC
+    (0.873 → 0.889), even though AUPRC falls (0.475 → 0.424).
+- **Noise:** over 3 seeds, the standard deviation of test AUPRC is at most 0.015 in nearly every
+  YelpChi and Amazon cell, but 0.02–0.11 in most Elliptic cells. Elliptic differences under
+  about 0.05 shouldn't be read as real.
+
 ### CARE-GNN's similarity-loss weight λ₁
 
 Same setup, only λ₁ changed (`results/sweep_lambda_*.jsonl`; λ₁ = 2 is seeds 0–2 of the final runs).
@@ -491,9 +603,10 @@ $PY summary --file care_paper.jsonl
 
 If `data.dgl.ai` fails with an SSL error, the download falls back to the S3 bucket behind it.
 
-### 5. Depth sweeps, λ₁ sweep and the cost benchmark
+### 5. Depth, λ₁ and dropout/residual/normalisation sweeps, and the cost benchmark
 
-These take about 4 hours on the laptop GPU. Run **one job at a time**: three in parallel
+The depth and λ₁ sweeps take about 4 hours on the laptop GPU, and the dropout/residual/normalisation
+sweep about 6 (half of it is GATv2 on YelpChi). Run **one job at a time**: three in parallel
 overloaded the 8 GB GPU and crashed. GATv2 with neighbour sampling needs `pyg_lib`. For
 torch 2.14 + CUDA 13.0 on Windows there is a wheel:
 `uv pip install --python .venv/Scripts/python.exe pyg_lib -f https://data.pyg.org/whl/torch-2.14.0+cu130.html`.
@@ -509,6 +622,25 @@ for D in elliptic yelpchi amazon; do
 done
 .venv/bin/python -m gnnfraud.bench                                   # tuned configs, all models
 .venv/bin/python -m gnnfraud.bench -m mlp gcn sage care --layers 1 2 3 4 8
+
+# dropout / residual / normalisation (baselines are the depth sweep's runs)
+for D in elliptic yelpchi amazon; do
+  F="--seeds 3 --file sweep_tricks_$D.jsonl"
+  for M in mlp gcn sage gatv2; do
+    $PY final -d $D -m $M --set residual=true --tag residual $F
+    $PY final -d $D -m $M --set norm=batch --tag batchnorm $F
+    $PY final -d $D -m $M --set norm=layer --tag layernorm $F
+    for P in 0 0.2 0.5; do    # skip the model's tuned dropout: that run is in sweep_depth
+      $PY final -d $D -m $M --set dropout=$P --tag dropout-$P $F
+    done
+  done
+  for M in gcn sage; do
+    $PY final -d $D -m $M --set layers=8 residual=true --tag layers-8-residual $F
+    $PY final -d $D -m $M --set layers=8 norm=batch --tag layers-8-batchnorm $F
+    $PY final -d $D -m $M --set layers=8 residual=true norm=batch --tag layers-8-res-bn $F
+  done
+done
+python scripts/tricks_summary.py
 ```
 
 ### CLI reference
@@ -525,6 +657,9 @@ python -m gnnfraud.cli [--root data] [--out results] [--threads N] <command>
   care-paper  [--epochs 31]              CARE-GNN with the paper's settings, two feature scalings
   summary  [--file final.jsonl]          mean ± std table (tagged runs listed separately)
 ```
+
+MLP/GCN/GraphSAGE/GATv2 options (for `train` or `--set`): `residual` (false), `norm` (none;
+also `batch` or `layer`). Not available for CARE-GNN.
 
 CARE-GNN options (for `train` or `--set`): `lambda_sim` (2), `rl` (true), `rl_step` (0.02),
 `p_init` (0.5), `undersample` (true), `relations` (auto = separate relations on
@@ -554,6 +689,8 @@ results/             tune.jsonl · final.jsonl · refit.jsonl  (one JSON line pe
                      their s/epoch is ~4x too high because 3 runs shared the GPU, so take
                      efficiency numbers from bench.jsonl)
                      sweep_depth_*.jsonl · sweep_lambda_*.jsonl · bench.jsonl  (all models)
+                     sweep_tricks_*.jsonl  (dropout / residual / normalisation)
+scripts/             care_ranking.py (CARE-GNN top-k ranking) · tricks_summary.py (tables above)
 requirements.txt
 ```
 
