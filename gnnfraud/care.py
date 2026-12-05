@@ -18,6 +18,10 @@ One CARE layer l does, for every relation r (paper Section 3):
   4. Inter-relation aggregation (Eq. 9): sum of the node itself and each relation's mean,
      weighted by that relation's threshold, through one weight matrix W:
          h_v^(l) = ReLU( W [ h_v^(l-1) + sum_r p_r * mean_{u kept in r} h_u^(l-1) ] + b )
+     Variant (``combine="concat"``, not in the paper): concatenate instead of adding,
+         h_v^(l) = ReLU( W [ h_v^(l-1) || sum_r p_r * mean_{u kept in r} h_u^(l-1) ] + b )
+     so W has 2x the input columns and the node's own features get their own weights,
+     as in GraphSAGE. The default "sum" is the paper's Eq. 9.
   5. RL threshold update (Eq. 5-7, ``ThresholdRL``), once per epoch. G_r = mean distance
      from fraud training nodes to their kept neighbours. If G_r did not rise since the last
      epoch: reward +1, p_r += tau. Otherwise: reward -1, p_r -= tau. p_r stops moving once
@@ -100,10 +104,16 @@ class Relation:
 
 class CAREConv(nn.Module):
     def __init__(self, in_dim: int, out_dim: int, num_rel: int, p_init: float = 0.5,
-                 p_weight: float | None = None, random_select: bool = False):
+                 p_weight: float | None = None, random_select: bool = False,
+                 combine: str = "sum"):
         super().__init__()
+        if combine not in ("sum", "concat"):
+            raise ValueError(f"combine must be sum or concat, not {combine!r}")
+        self.combine = combine
         self.sim = nn.Linear(in_dim, 1)         # label-aware similarity MLP (Eq. 2)
-        self.lin = nn.Linear(in_dim, out_dim)   # W of Eq. 9, shared by self and all relations
+        # W of Eq. 9. "sum": one matrix shared by the node and its neighbours (the paper).
+        # "concat": W [h_v || neigh], i.e. separate weights for the node and the neighbours.
+        self.lin = nn.Linear(2 * in_dim if combine == "concat" else in_dim, out_dim)
         # Filtering thresholds p_r. A buffer, so it is saved with the best checkpoint.
         self.register_buffer("p", torch.full((num_rel,), float(p_init), dtype=torch.float64))
         self.rl_dist = [math.nan] * num_rel     # G_r of the last training pass (Eq. 5)
@@ -119,7 +129,9 @@ class CAREConv(nn.Module):
         """
         s = self.sim(x).squeeze(-1)
         score = torch.tanh(s.detach())
-        h = x_in
+        # "sum" starts from the node itself (Eq. 9); "concat" collects only the neighbour
+        # part, sum_r p_r * mean_r, and puts the node beside it afterwards.
+        h = x_in if self.combine == "sum" else torch.zeros_like(x_in)
         for r, rel in enumerate(rels):
             p = float(self.p[r])
             keep, d = rel.select(score, p, random=self.random_select)
@@ -128,6 +140,8 @@ class CAREConv(nn.Module):
             if rl_mask is not None:
                 m = rl_mask[rel.dst[keep]]
                 self.rl_dist[r] = d[keep][m].mean().item() if bool(m.any()) else math.nan
+        if self.combine == "concat":
+            h = torch.cat([x_in, h], dim=-1)
         return self.lin(h), s
 
 
@@ -140,11 +154,13 @@ class CAREGNN(nn.Module):
 
     def __init__(self, in_dim: int, hidden: int = 64, layers: int = 1, dropout: float = 0.0,
                  num_rel: int = 1, p_init: float = 0.5, out_dim: int = 2,
-                 p_weight: float | None = None, random_select: bool = False):
+                 p_weight: float | None = None, random_select: bool = False,
+                 combine: str = "sum"):
         super().__init__()
         self.dropout = dropout
         self.convs = nn.ModuleList(
-            CAREConv(in_dim if i == 0 else hidden, hidden, num_rel, p_init, p_weight, random_select)
+            CAREConv(in_dim if i == 0 else hidden, hidden, num_rel, p_init, p_weight, random_select,
+                     combine)
             for i in range(layers))
         self.head = nn.Linear(hidden, out_dim)
         self.rl_mask = None     # bool [N]: fraud training nodes, set by the trainer

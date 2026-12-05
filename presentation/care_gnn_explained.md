@@ -685,9 +685,23 @@ Same setup as 6.3 (the tuned CARE-GNN with one change, test AUPRC, 5 seeds):
 | **Full CARE-GNN** (separate relations, under-sampling) | 0.409 ± 0.054 | 0.693 ± 0.010 | 0.865 ± 0.005 |
 | One merged graph instead of separate relations | – | 0.638 ± 0.004 | **0.891 ± 0.002** |
 | Elliptic split into money-in / money-out relations | **0.476 ± 0.025** | – | – |
-| Class weights instead of under-sampling | 0.441 ± 0.041 | **0.705 ± 0.009** | 0.866 ± 0.004 |
+| Class weights instead of under-sampling | 0.441 ± 0.041 | 0.705 ± 0.009 | 0.866 ± 0.004 |
+| **Concatenate** node and neighbours instead of adding (not in the paper) | 0.468 ± 0.040 | **0.749 ± 0.006** | 0.883 ± 0.005 |
 
 **What it means:**
+- **Concatenating instead of adding is the biggest single improvement.**
+  - **The change:** the formula becomes `W [ h_v ‖ Σ p_r · mean(kept) ]`, where ‖ means
+    "put side by side". The node's own features now get their own weights, as in GraphSAGE,
+    instead of being mixed with the neighbours before one shared W.
+  - **The result:** AUPRC rises on all three datasets (+0.059, +0.056, +0.018). On YelpChi it
+    reaches 0.749, above GraphSAGE's 0.720.
+  - **Validation agrees** on YelpChi (0.733 vs 0.680) and Amazon (0.892 vs 0.885), so tuning
+    would have picked it. On Elliptic validation is slightly lower, so that gain may be
+    noise.
+  - **Caveats:** the model has about twice the parameters, and the settings were tuned for
+    the original sum, not re-tuned.
+  - This confirms the lesson of 6.3: what holds CARE-GNN back is **how** it mixes the node
+    with its neighbours.
 - **Separate relations help on YelpChi (+0.055) but hurt on Amazon (−0.026).**
   - With three relations, the neighbour averages add up to about **1.1×** the node's own
     signal, because the three thresholds sum to about 1.1. With one merged graph it is about
@@ -1088,7 +1102,8 @@ handles this best, because it keeps "me" and "my neighbours" separate.
 
 **Next steps:**
 - **Give the node's own features a separate weight**, GraphSAGE-style, since mixing is the
-  bottleneck.
+  bottleneck. *Done since:* concatenating instead of adding lifts AUPRC to 0.468 / 0.749 /
+  0.883 (Section 6.4). The next step is to tune that variant properly.
 - **Tune the neighbour weight and the relation choice** (separate vs merged, money direction)
   instead of tying the weight to `p_r`.
 - **Run the two remaining Milestone 3 analyses on Elliptic.** Proposed: robustness

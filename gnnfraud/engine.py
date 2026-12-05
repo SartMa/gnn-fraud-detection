@@ -68,10 +68,19 @@ class Config:
     # in the paper), and keeping a fixed random subset of neighbours instead of the nearest.
     p_weight: float = -1.0
     random_select: bool = False
+    # CARE variant: how Eq. 9 joins the node and its neighbours. "sum" = W [h_v + neigh]
+    # (the paper), "concat" = W [h_v || neigh] (separate weights for the node itself).
+    combine: str = "sum"
+    # MLP/GCN/SAGE/GATv2 ablation (the tuned models use neither): a residual connection
+    # around each block, and a normalisation layer before each ReLU ("batch" or "layer").
+    residual: bool = False
+    norm: str = "none"
 
     def resolved(self) -> "Config":
         c = copy.copy(self)
         if c.model == "care":
+            if c.residual or c.norm != "none":
+                raise ValueError("residual/norm are for mlp, gcn, sage and gatv2, not CARE-GNN")
             if c.batch_size > 0:
                 raise ValueError("CARE-GNN is full-batch only (batch_size 0 or -1)")
             c.batch_size = 0
@@ -130,7 +139,8 @@ class Runner:
             self._init_care()
         else:
             self.model = Net(cfg.model, data.num_features, cfg.hidden, cfg.layers, cfg.dropout,
-                             cfg.heads, cached=self.full).to(self.dev)
+                             cfg.heads, cached=self.full, residual=cfg.residual,
+                             norm=cfg.norm).to(self.dev)
             if self.full:
                 self.x = data.x.to(self.dev)
                 if cfg.model in ("gcn", "sage"):
@@ -164,7 +174,8 @@ class Runner:
         self.model = CAREGNN(d.num_features, cfg.hidden, cfg.layers, cfg.dropout,
                              num_rel=len(rels), p_init=cfg.p_init,
                              p_weight=None if cfg.p_weight < 0 else cfg.p_weight,
-                             random_select=cfg.random_select).to(self.dev)
+                             random_select=cfg.random_select,
+                             combine=cfg.combine).to(self.dev)
         self.x = d.x.to(self.dev)
         self.graph = [Relation(ei, d.num_nodes, self.dev) for ei in rels.values()]
         self.y_dev = self.y.clamp(min=0).to(self.dev)  # -1 (unlabelled) is never indexed

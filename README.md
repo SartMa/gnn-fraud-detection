@@ -140,6 +140,9 @@ Each CARE layer does the following for every relation (edge type) separately:
 3. **Aggregate.** Average the kept neighbours within each relation. Then sum the node itself
    and each relation's average, weighted by `p_r`, through one weight matrix:
    `h_v = ReLU(W [h_v + Σ_r p_r · mean_kept_r(h_u)] + b)`.
+   `--set combine=concat` (not in the paper) concatenates instead of summing,
+   `W [h_v ‖ Σ_r p_r · mean_kept_r(h_u)]`, so the node's own features get their own weights
+   as in GraphSAGE. The default, `combine=sum`, is the paper's.
 4. **Reinforcement learning for `p_r`.** Once per epoch, compare the mean distance between
    fraud training nodes and their kept neighbours with the previous epoch's. If it did not
    rise, raise `p_r` by 0.02; if it rose, lower `p_r` by 0.02. When the last 10 moves sum to
@@ -232,7 +235,8 @@ and `--set random_select=true`).
 | **E. CARE-GNN** (RL thresholds) | closest p_r | p_r | 0.409 ± 0.054 | 0.693 ± 0.010 | 0.865 ± 0.005 |
 | Merged graph as one relation | | | – | 0.638 ± 0.004 | **0.891 ± 0.002** |
 | Elliptic split into money-in / money-out relations | | | **0.476 ± 0.025** | – | – |
-| Class weights instead of under-sampling | | | 0.441 ± 0.041 | **0.705 ± 0.009** | 0.866 ± 0.004 |
+| Class weights instead of under-sampling | | | 0.441 ± 0.041 | 0.705 ± 0.009 | 0.866 ± 0.004 |
+| Concatenate node and neighbours (`combine=concat`, not in the paper) | closest p_r | p_r | 0.468 ± 0.040 | **0.749 ± 0.006** | 0.883 ± 0.005 |
 
 - **Most of the gain over Fixed-All comes from the weight, not the filter.** Halving the
   weight on the neighbour average while keeping every neighbour (A → B) gives +0.109 AUPRC on
@@ -254,6 +258,23 @@ and `--set random_select=true`).
   about 0.1 and keeps money-in at 0.5.
 - **Under-sampling is not what holds CARE-GNN back.** The class weights the other models use
   give the same or slightly better results.
+- **Concatenating instead of summing is the biggest single improvement.**
+  - **What changes:** `W [h_v ‖ Σ_r p_r · mean_r]` gives the node's own features a weight of
+    their own, as GraphSAGE does, instead of mixing them with the neighbour averages before
+    one shared W. Nothing else changes: same tuned config, filter and RL.
+  - **Test AUPRC rises on all three datasets:** +0.059 on Elliptic, +0.056 on YelpChi and
+    +0.018 on Amazon. AUROC and fraud F1 rise too. On YelpChi it reaches 0.749, above
+    GraphSAGE's 0.720.
+  - **Validation agrees on YelpChi and Amazon** (0.733 vs 0.680 and 0.892 vs 0.885), so model
+    selection would have picked it. On Elliptic, validation is lower (0.885 vs 0.901), so
+    the Elliptic gain may be noise.
+  - **Caveats:**
+    - W has twice the input columns, so the model has about 2× the parameters (YelpChi
+      74,661 vs 37,797).
+    - The config was tuned for the sum, not re-tuned.
+    - On YelpChi the best epochs (488–494) are at the 500-epoch cap, as for GraphSAGE.
+  - **It confirms the ablation's lesson:** what limits CARE-GNN is how its aggregation mixes
+    the node with its neighbours, not which neighbours it picks.
 
 ### Reproduction check against the paper
 
@@ -459,6 +480,7 @@ $PY final -d all -m care --set rl=false p_init=0.5 --tag fixed-half $F
 $PY final -d yelpchi amazon -m care --set relations=homo --tag merged-graph $F
 $PY final -d elliptic -m care --set relations=multi --tag in-out $F
 $PY final -d all -m care --set undersample=false class_weight=true --tag class-weights $F
+$PY final -d all -m care --set combine=concat --tag concat $F
 $PY summary --file care_ablation.jsonl
 
 $PY care-filter                              # what the filter keeps -> results/care_filter.json

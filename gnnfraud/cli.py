@@ -54,6 +54,13 @@ def _key(cfg: dict) -> str:
             keep["p_weight"] = cfg["p_weight"]
         if cfg.get("random_select"):
             keep["random_select"] = True
+        if cfg.get("combine", "sum") != "sum":
+            keep["combine"] = cfg["combine"]
+    # residual / norm ablation (non-CARE models): also only added when used
+    if cfg.get("residual"):
+        keep["residual"] = True
+    if cfg.get("norm", "none") != "none":
+        keep["norm"] = cfg["norm"]
     return hashlib.md5(json.dumps(keep, sort_keys=True).encode()).hexdigest()[:12]
 
 
