@@ -408,12 +408,12 @@ variant with the highest validation AUPRC for that model, which tuning would hav
 | + residual | 0.533 (0.936) | **0.736 (0.729)** | **0.911 (0.913)** |
 | + BatchNorm | **0.559 (0.961)** | 0.709 (0.713) | 0.892 (0.901) |
 | + LayerNorm | 0.660 (0.959) | 0.720 (0.719) | 0.879 (0.885) |
-| GATv2 · dropout 0 | 0.521 (0.911) | running | 0.899* (0.887) |
+| GATv2 · dropout 0 | 0.521 (0.911) | 0.644 (0.634) | 0.899* (0.887) |
 | dropout 0.2 | 0.550* (0.949) | 0.653* (0.646) | 0.881 (0.883) |
-| dropout 0.5 | 0.553 (0.931) | running | 0.834 (0.850) |
-| + residual | 0.441 (0.893) | running | **0.889 (0.895)** |
-| + BatchNorm | **0.665 (0.958)** | running | 0.881 (0.883) |
-| + LayerNorm | 0.564 (0.955) | running | 0.895 (0.894) |
+| dropout 0.5 | 0.553 (0.931) | 0.542 (0.544) | 0.834 (0.850) |
+| + residual | 0.441 (0.893) | **0.712 (0.708)** | **0.889 (0.895)** |
+| + BatchNorm | **0.665 (0.958)** | 0.648 (0.647) | 0.881 (0.883) |
+| + LayerNorm | 0.564 (0.955) | 0.646 (0.639) | 0.895 (0.894) |
 
 At 8 layers, where plain GCN over-smooths:
 
@@ -432,9 +432,9 @@ At 8 layers, where plain GCN over-smooths:
 changes against the tuned model.
 
 **What this says**
-- **Residual connections help on YelpChi and Amazon.** Validation picks them for all 7 finished
-  model–dataset pairs there, and test AUPRC goes up in 6 of the 7 (+0.017 to +0.274; GATv2 on
-  Amazon −0.010).
+- **Residual connections help on YelpChi and Amazon.** Validation picks them for all 8
+  model–dataset pairs there, and test AUPRC goes up in 7 of the 8 (+0.017 to +0.274, with
+  GATv2 on YelpChi going from 0.653 to 0.712). The exception is GATv2 on Amazon (−0.010).
 - **GCN gains most: 0.611 → 0.884 on Amazon and 0.316 → 0.475 on YelpChi.** Amazon's GCN has
   one layer, so the only change there is a learned weight on the node's own features,
   `ReLU(GCN(x)) + W·x`. That is the separate self weight GraphSAGE has built in. It closes
@@ -459,13 +459,13 @@ changes against the tuned model.
 - **We haven't isolated why residual connections hurt on Elliptic.** One candidate: the skip
   carries each layer's input around the dropout, which weakens the regularisation, and Elliptic
   is where removing dropout hurts most (next point).
-- **Dropout: the tuned value is right.** Changing it lowered test AUPRC in 20 of 22 cases. The
+- **Dropout: the tuned value is right.** Changing it lowered test AUPRC in 22 of 24 cases. The
   exceptions:
   - the MLP on Amazon with 0.2 (+0.017; its validation is lower, so tuning was right not to pick it);
   - GATv2 on Elliptic with 0.5 (+0.003, within noise).
 
   Removing dropout on Elliptic costs every model 0.03–0.20. On YelpChi, the MLP and GraphSAGE
-  lose 0.07–0.10 at both 0 and 0.5.
+  lose 0.07–0.10 at both 0 and 0.5, and GATv2 loses 0.111 at 0.5.
 - **Two Elliptic caveats:**
   - **BatchNorm sees more than the training nodes.** Training is full-batch on the whole graph,
     so BatchNorm's statistics include the features (never the labels) of unlabelled and
